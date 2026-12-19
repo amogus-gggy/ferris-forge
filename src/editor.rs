@@ -328,8 +328,9 @@ impl Ide {
         ui.add_space((ui.available_height() / 2. - 90.).max(25.));
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("No file open")
+                RichText::new(APP_NAME)
                     .font(heading())
+                    .size(17.)
                     .color(muted(ui)),
             );
             ui.add_space(12.);

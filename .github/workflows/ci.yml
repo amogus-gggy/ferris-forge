@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: "1"
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+  RUST_BACKTRACE: "1"
+
+jobs:
+  test:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x64
+            runner: ubuntu-24.04
+          - platform: Windows x64 (MSVC)
+            runner: windows-2025
+          - platform: macOS ARM64
+            runner: macos-15
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust and language services
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,rust-src,rust-analyzer
+          rustc -Vv
+          rust-analyzer --version
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
+      - name: Install Linux build dependencies and software Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build desktop executable and test binaries
+        run: |
+          cargo build --locked
+          cargo test --locked --no-run
+
+      - name: Run editor, terminal and cross-crate tests
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: cargo test --locked -- --include-ignored --skip ui::render_test::render_workspace --test-threads=1
+
+      - name: Render the workspace offscreen with Lavapipe
+        if: runner.os == 'Linux'
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: |
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          cargo test --locked --offline -- ui::render_test::render_workspace --exact --ignored
+          test -s target/preview-dark.png
+          test -s target/preview-light.png

@@ -18,13 +18,16 @@ use std::{
     sync::mpsc::TryRecvError,
     time::{Duration, Instant},
 };
+
+const APP_NAME: &str = "Ferris Forge";
+
 fn main() -> eframe::Result<()> {
     let path = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap());
     eframe::run_native(
-        "RustyIDE",
+        APP_NAME,
         eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             viewport: ViewportBuilder::default()
@@ -109,14 +112,31 @@ impl Ide {
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         root.hash(&mut h);
-        let state = directories::ProjectDirs::from("dev", "RustyIDE", "RustyIDE")
-            .unwrap()
-            .data_local_dir()
-            .join(format!("{:x}.json", h.finish()));
-        Self::restore(root, path, state)
+        let file = format!("{:x}.json", h.finish());
+        let state_for = |name: &str| {
+            directories::ProjectDirs::from("dev", name, name)
+                .expect("No local application data directory")
+                .data_local_dir()
+                .join(&file)
+        };
+        Self::restore_session(root, path, state_for(APP_NAME), Some(state_for("RustyIDE")))
     }
+    #[cfg(test)]
     fn restore(root: PathBuf, path: PathBuf, state: PathBuf) -> Self {
+        Self::restore_session(root, path, state, None)
+    }
+    fn restore_session(
+        root: PathBuf,
+        path: PathBuf,
+        state: PathBuf,
+        legacy: Option<PathBuf>,
+    ) -> Self {
+        // Read the old workspace once. All future writes go to the new data directory.
         let saved: Value = fs::read(&state)
+            .or_else(|err| match legacy {
+                Some(old) if err.kind() == std::io::ErrorKind::NotFound => fs::read(old),
+                _ => Err(err),
+            })
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();

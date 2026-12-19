@@ -379,6 +379,34 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         (dir, ide)
     }
     #[test]
+    fn rebrand_restores_drafts_without_overwriting_either_session() {
+        let (dir, mut old) = setup();
+        let root = old.root.clone();
+        let legacy = old.state.clone();
+        let new = dir.path().join("ferris-forge").join("session.json");
+        old.docs[old.active].text.push_str("// unsaved");
+        old.zoom = 18.;
+        old.trusted = true;
+        drop(old);
+        let original = fs::read(&legacy).unwrap();
+        let open = || {
+            Ide::restore_session(
+                root.clone(),
+                root.clone(),
+                new.clone(),
+                Some(legacy.clone()),
+            )
+        };
+        let mut migrated = open();
+        assert!(!migrated.trusted);
+        assert_eq!(migrated.zoom, 18.);
+        assert!(migrated.docs[migrated.active].text.ends_with("// unsaved"));
+        migrated.zoom = 16.;
+        drop(migrated);
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+        assert_eq!(open().zoom, 16.);
+    }
+    #[test]
     fn recovery_blocks_external_overwrite() {
         let (_dir, mut ide) = setup();
         let path = ide.docs[ide.active].path.clone();

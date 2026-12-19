@@ -338,12 +338,13 @@ impl Ide {
             );
             let texture = ui
                 .ctx()
-                .load_texture("RustyIDE", image, TextureOptions::LINEAR);
+                .load_texture(APP_NAME, image, TextureOptions::LINEAR);
             ui.ctx()
                 .data_mut(|data| data.insert_temp(Id::new("brand"), texture.clone()));
             texture
         });
-        ui.image((logo.id(), Vec2::splat(22.)));
+        ui.image((logo.id(), Vec2::splat(22.)))
+            .on_hover_text(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
         let menu = tool(ui, Icon::Menu, "Main menu", false);
         popup(ui, &menu, |ui| self.file_menu(ui));
         if medium {

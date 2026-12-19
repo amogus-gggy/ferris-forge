@@ -1,44 +1,74 @@
-# RustyIDE
+# Ferris Forge
 
-A native Rust workspace editor built with egui and wgpu. This implements the primary MVP workflow from SPEC.md. The full M1 and M2 acceptance matrix is still open.
+[![CI](https://github.com/amogus-gggy/ferris-forge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/amogus-gggy/ferris-forge/actions/workflows/ci.yml)
 
-## Start
+Ferris Forge is a native desktop IDE for Rust. Follow a call across crates, preview a rename, run one test and inspect the Git diff in the same window.
 
-Install stable Rust with Cargo. For language services and formatting install the matching components.
+The editor runs locally. You can open an unfamiliar project, search it and edit files before allowing any project tools to run.
+
+![Ferris Forge with a Rust source file between the project tree and Cargo targets](slop_docs/workspace.png)
+
+[Build and run](#build-and-run) · [First session](#first-session) · [Shortcuts](#shortcuts) · [Contributing](CONTRIBUTING.md)
+
+## Build and run
+
+Install [Rust with rustup](https://rustup.rs/) and Git. The desktop targets are **Windows x64** and **Linux x64**. CI also builds and tests on macOS ARM64 as a compatibility check.
+
+| System | Build and runtime requirements |
+| --- | --- |
+| Windows | Stable MSVC toolchain, Visual Studio C++ Build Tools with a Windows SDK, D3D12 or Vulkan |
+| Linux | Stable GNU toolchain, C linker, X11 or Wayland, Vulkan driver and a desktop portal for file dialogs |
+
+On Ubuntu, install the native dependencies with the following command. Use your GPU vendor’s Vulkan driver if you already have one.
 
 ```sh
+sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers xdg-desktop-portal
+```
+
+Clone the repository and open it in Ferris Forge.
+
+```sh
+git clone https://github.com/amogus-gggy/ferris-forge.git
+cd ferris-forge
 rustup component add rust-analyzer rust-src rustfmt clippy
-cargo run --locked -j 1 -- /path/to/workspace
+cargo run --locked -- .
 ```
 
-Pass a folder, Cargo.toml, or a source file. For multi-crate analysis open the workspace root. Without an argument the editor opens the current directory. Use a desktop session with D3D12 or Vulkan. Linux builds need the native development packages for the window system and graphics stack.
+To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. To build an optimized executable, run `cargo build --release --locked`. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
-The repository sets one Cargo build job. Child tools inherit CARGO_BUILD_JOBS=1. This limits parallel compilation jobs, without pinning processes to a CPU.
+## First session
 
-## Try the workflow
+1. **Explore in restricted mode.** Select a file in **Project**. Use **Find** for literal or regex search and preview replacements before applying them.
+2. **Enable project tools.** Click the lock in the top bar and choose **Trust and load** only for a project you trust. Cargo, build scripts, macros and the shell can run code with your permissions. Trust ends when you switch projects or quit.
+3. **Change a symbol.** After rust-analyzer indexes the workspace, use **Ctrl+B** to follow a definition. Press **Shift+F6**, enter a name and review the diff. **Apply to buffers** leaves the changes unsaved. The editor menu offers **Undo group** until the affected text changes.
+4. **Run one test.** In **Cargo**, select a target and expand **Run options**. Choose **List tests**, select the full test name and click **Test target**. A blank name runs the whole target. **Shift+F10** repeats the last command.
+5. **Review the result.** Compiler links in **Output** open source lines. Use **Git** for status and diffs, or open **Terminal** to run your own commands.
 
-1. Open a folder. The editor starts restricted every time. You can edit, search, preview replacements and save without starting workspace tools. Drafts and open tabs are stored in plaintext in your user-local RustyIDE data directory. Reopen the same root to recover them.
-2. Choose **Restricted · Trust** only for code you trust. This starts rust-analyzer and loads Cargo metadata. Build scripts, macros, project configuration and executables run with your permissions. Retry a navigation request if indexing is still underway.
-3. Put the caret on a Rust symbol. Use Ctrl+B for definition, Alt+F7 for references, Ctrl+Q for docs, Ctrl+Space for completion and Ctrl+P for signature help. Shift+F6 focuses the rename field. Enter the new name and review the diff. Apply edits to buffers and use **Undo group** to reverse them before further changes. Ctrl+Alt+L previews formatting.
-4. Ctrl+F opens search. Regex replacements accept capture groups. Ctrl+S saves all buffers. Build, Check, Clippy, Run, Doc and Test also save first. Ctrl+F9 builds. Compiler diagnostic links open the indicated source lines.
-5. In **Cargo**, select the package and target, expand **Run options**, choose **List tests**, click a full name and choose **Test target**. A blank name runs the target suite. Shift+F10 repeats the most recent command. Ctrl+F2 stops it. **Git** displays status and staged or unstaged diffs.
+Build, check, run, test, Clippy and documentation commands save edited buffers first. The repository and tools launched by the IDE default to one Cargo build job.
 
-## Terminal and design
+## Shortcuts
 
-Press Alt+F12 in a trusted workspace to open an interactive shell. Use Output for task logs. See [design decisions](slop_docs/design.md) and [terminal behavior](slop_docs/terminal.md). The embedded Inter and JetBrains Mono fonts are distributed under the [SIL Open Font License](assets/fonts/OFL.txt).
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+O / Ctrl+Shift+O | Open a file / folder |
+| Ctrl+S | Save all buffers |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+F | Find and replace in a file or project |
+| Ctrl+B / Alt+F7 | Go to definition / find references |
+| Ctrl+Alt+Left / Right | Navigate back / forward |
+| Ctrl+Space / Ctrl+Q / Ctrl+P | Complete / show documentation / show parameters |
+| Shift+F6 / Ctrl+Alt+L | Preview rename / formatting |
+| Ctrl+F9 / Shift+F10 / Ctrl+F2 | Build / repeat / stop |
+| Alt+1 / Alt+F12 | Toggle project panel / terminal |
 
-## Headless verification
+## Local data and limits
 
-```sh
-cargo test --locked --offline -j 1 -- --include-ignored --test-threads=1
-```
+Tabs, preferences and unsaved drafts are stored in **plaintext** in the local application data directory. On Windows this is `%LOCALAPPDATA%\Ferris Forge\Ferris Forge\data`. On Linux it defaults to `~/.local/share/ferrisforge` and respects `XDG_DATA_HOME`. Reopen the same folder to recover a draft. Existing RustyIDE sessions are imported on first use without modifying the old files.
 
-Run after caching dependencies. The ignored integration test needs rust-analyzer, rust-src, Cargo and a working native linker. It creates two temporary crates, follows a cross-crate definition, renames a public function, builds and runs the selected test twice alongside an intentionally failing unselected test. The UI tests run egui frames in memory. The opt-in render_workspace test uses a wgpu adapter to save previews to target/preview-*.png. No native window is opened.
+This is an MVP. It supports one editor group, one running task and one shell session. Individual files are limited to 8 MiB. Invalid UTF-8 opens read-only. Each file is saved independently, so a multi-file save can partially succeed. Review refactoring previews before saving. There is no integrated debugger yet.
 
-## Current limits
+## Project notes
 
-- Single editor group and one running command. No project wizard, file management, multiple carets, folding, snippets, configurable keymap, saved run profiles, failed-test reruns or automatic target selection from the caret.
-- Basic lexical highlighting and LSP support. No semantic colors, inlays, automatic check on save, comprehensive rename collision checks or file moves. Review diffs before applying. Outside-root navigation is restricted.
-- Only files up to 8 MiB are opened. Directory scans, search, draft writes and text layout can pause the UI on large projects. Saves replace files individually. A multi-file save can partially succeed. External changes are polled and need manual conflict resolution.
-- Program arguments split on whitespace. Task output is line buffered in memory. Git integration displays command output. The integrated terminal supports one shell session. No debugger yet.
-- Native graphics, IME, GPU recovery and Linux compatibility require separate platform testing.
+- [Contributing and running tests](CONTRIBUTING.md)
+- [Product specification and milestones](SPEC.md) · [Interface design](slop_docs/design.md) · [Terminal behavior](slop_docs/terminal.md) (Russian)
+- [Font credits and SIL Open Font License](assets/fonts/OFL.txt) for the bundled Inter and JetBrains Mono fonts

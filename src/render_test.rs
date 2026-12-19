@@ -13,6 +13,8 @@ fn render_workspace() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .canonicalize()
         .unwrap();
+    // CI and local developers can put the build cache outside the checkout.
+    fs::create_dir_all(root.join("target")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut ide = Ide::restore(root.clone(), root.clone(), dir.path().join("session.json"));
     ide.open(root.join("src/main.rs"), 0);
@@ -23,7 +25,7 @@ fn render_workspace() {
     for (width, height, variant) in [
         (1440u32, 900u32, "dark"),
         (1024, 720, "trust"),
-        (1280, 820, "cargo"),
+        (1440, 860, "cargo"),
         (1152, 720, "output"),
         (896, 660, "light"),
         (680, 500, "small"),
@@ -33,7 +35,11 @@ fn render_workspace() {
         if variant == "cargo" {
             ide.trusted = true;
             ide.status.clear();
-            ide.metadata = json!({"packages":[{"name":"rustyide","targets":[{"kind":["bin"],"name":"rustyide","src_path":root.join("src/main.rs")}]}]});
+            ide.activate_tab(1);
+            let name = env!("CARGO_PKG_NAME");
+            ide.metadata = json!({"packages":[{"name":name,"targets":[
+                {"kind":["bin"],"name":name,"src_path":root.join("src/main.rs")}
+            ]}]});
         }
         ide.confirm = variant == "trust";
         ide.bottom = variant == "output";

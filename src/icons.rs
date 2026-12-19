@@ -308,28 +308,20 @@ pub fn draw(p: &Painter, c: Pos2, icon: Icon, color: Color32) {
 pub fn app_icon() -> IconData {
     const SIZE: u32 = 88;
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    let mark = [
-        (6., 16.),
-        (6., 6.),
-        (13., 6.),
-        (16., 9.),
-        (13., 12.),
-        (6., 12.),
-        (11., 12.),
-        (16., 17.),
-    ]
-    .map(|(x, y)| pos2(x, y));
     for y in 0..SIZE {
         for x in 0..SIZE {
             let p = pos2((x as f32 + 0.5) / 4., (y as f32 + 0.5) / 4.);
             let inside = p.distance(p.clamp(pos2(5., 5.), pos2(17., 17.))) <= 5.;
-            let letter = mark.windows(2).any(|pair| {
-                let v = pair[1] - pair[0];
-                let t = ((p - pair[0]).dot(v) / v.length_sq()).clamp(0., 1.);
-                p.distance(pair[0] + t * v) <= 1.
-            });
-            rgba.extend_from_slice(if letter {
-                &[255, 147, 94, 255]
+            // Chisel-cut F with a four-point spark.
+            let stem = (5.0..8.25).contains(&p.x) && (5.0..18.).contains(&p.y);
+            let bar = |top: f32, end: f32| {
+                (top..top + 3.).contains(&p.y) && (5.0..end - (p.y - top) * 0.6).contains(&p.x)
+            };
+            let spark = (p.x - 15.5).abs().sqrt() + (p.y - 14.75).abs().sqrt() < 1.95;
+            rgba.extend_from_slice(if spark {
+                &[255, 195, 111, 255]
+            } else if stem || bar(5., 18.) || bar(10., 13.5) {
+                &[255, 134, 76, 255]
             } else if inside {
                 &[21, 21, 25, 255]
             } else {
