@@ -1,0 +1,495 @@
+use super::*;
+use chrome::{action, display_path, heading, muted, popup, strip, text_at, tone, tool};
+use icons::{draw, file_icon, file_mark, Icon};
+use std::collections::BTreeMap;
+
+fn row(
+    ui: &mut Ui,
+    depth: usize,
+    icon: Icon,
+    name: &str,
+    detail: &str,
+    selected: bool,
+    open: Option<bool>,
+) -> Response {
+    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::click());
+    let r = rect.shrink2(vec2(5., 0.));
+    if selected || res.hovered() || res.has_focus() {
+        let bg = if selected {
+            tone(ui, 0x343840, 0xdce6f8)
+        } else {
+            chrome::hover(ui)
+        };
+        ui.painter().rect_filled(r, 4., bg);
+    }
+    let x = r.left() + depth as f32 * 18.;
+    let y = r.center().y;
+    if let Some(expanded) = open {
+        draw(
+            ui.painter(),
+            pos2(x + 10., y),
+            if expanded { Icon::Down } else { Icon::Right },
+            muted(ui),
+        );
+    }
+    file_mark(ui, pos2(x + 30., y), icon);
+    let width = r.right() - x - 49.;
+    let font = if depth == 0 && open.is_some() {
+        heading()
+    } else {
+        FontId::proportional(13.)
+    };
+    let len = text_at(
+        ui,
+        pos2(x + 44., y),
+        name,
+        font,
+        ui.visuals().text_color(),
+        width,
+    );
+    if !detail.is_empty() {
+        text_at(
+            ui,
+            pos2(x + 52. + len, y),
+            detail,
+            FontId::proportional(12.),
+            muted(ui),
+            width - len - 8.,
+        );
+    }
+    res
+}
+
+fn folder(
+    ui: &mut Ui,
+    id: Id,
+    depth: usize,
+    icon: Icon,
+    name: &str,
+    detail: &str,
+    initial: bool,
+) -> bool {
+    let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(initial);
+    let response = row(ui, depth, icon, name, detail, false, Some(open));
+    if response.clicked() {
+        open = !open;
+        ui.data_mut(|data| data.insert_temp(id, open))
+    }
+    if !detail.is_empty() {
+        response.on_hover_text(detail);
+    }
+    open
+}
+
+struct Tree<'a> {
+    active: Option<&'a Path>,
+    reveal: bool,
+    collapse: bool,
+    picked: Option<PathBuf>,
+}
+impl Tree<'_> {
+    fn show(&mut self, ui: &mut Ui, root: &Path, paths: &[&Path], level: usize) {
+        let id = ui.make_persistent_id(("dir", root));
+        let parent = self.active.is_some_and(|p| p.starts_with(root));
+        if self.collapse || self.reveal && parent {
+            ui.data_mut(|data| data.insert_temp(id, level == 0 || self.reveal && parent));
+        }
+        let detail = if level == 0 {
+            display_path(root)
+        } else {
+            String::new()
+        };
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
+        if !folder(
+            ui,
+            id,
+            level,
+            Icon::Folder,
+            &name,
+            &detail,
+            level == 0 || root.ends_with("src") || parent,
+        ) {
+            return;
+        }
+        let mut folders = BTreeMap::<PathBuf, Vec<&Path>>::new();
+        let mut files = vec![];
+        for &path in paths {
+            if path.parent() == Some(root) {
+                files.push(path)
+            } else if let Some(name) = path.strip_prefix(root).ok().and_then(|p| p.iter().next()) {
+                folders.entry(root.join(name)).or_default().push(path);
+            }
+        }
+        for (dir, children) in folders {
+            self.show(ui, &dir, &children, level + 1)
+        }
+        for p in files {
+            let selected = self.active == Some(p);
+            let r = row(
+                ui,
+                level + 1,
+                file_icon(p),
+                &p.file_name().unwrap_or_default().to_string_lossy(),
+                "",
+                selected,
+                None,
+            )
+            .on_hover_text(display_path(p));
+            if selected && self.reveal {
+                r.scroll_to_me(None)
+            }
+            if r.clicked() {
+                self.picked = Some(p.to_owned())
+            }
+        }
+    }
+}
+impl Ide {
+    pub fn sidebar(&mut self, ui: &mut Ui, side: usize) {
+        let mut collapse = false;
+        let mut reveal = side == 0 && self.focus_edit;
+        ui.spacing_mut().item_spacing.y = 0.;
+        strip(ui, 40., |ui| {
+            ui.add_space(3.);
+            ui.label(
+                RichText::new(["Project", "Cargo", "Find", "Structure", "Git"][side])
+                    .font(heading()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                if tool(ui, Icon::Hide, "Hide panel", false).clicked() {
+                    if side == 1 {
+                        self.cargo_open = false
+                    } else {
+                        self.tree = false
+                    }
+                }
+                if side == 0 {
+                    collapse = tool(ui, Icon::Collapse, "Collapse all", false).clicked();
+                    reveal |= tool(ui, Icon::Locate, "Select active file", false).clicked();
+                    if tool(ui, Icon::Refresh, "Refresh files", false).clicked() {
+                        self.files = scan(&self.root);
+                    }
+                }
+                if side == 1 {
+                    let btn = tool(ui, Icon::More, "Workspace actions", false);
+                    popup(ui, &btn, |ui| {
+                        if action(ui, "Toolchain", "") {
+                            self.exec("rustup show")
+                        }
+                        if action(ui, "Restart analyzer", "") {
+                            if self.trusted {
+                                self.analyze()
+                            } else {
+                                self.confirm = true
+                            }
+                        }
+                        if action(ui, "Reload workspace", "") {
+                            self.reload_workspace()
+                        }
+                    });
+                    if tool(ui, Icon::Refresh, "Reload workspace", false).clicked() {
+                        self.reload_workspace()
+                    }
+                }
+            });
+        });
+        ui.add_space(5.);
+        ScrollArea::vertical()
+            .id_salt(("side", &self.root, side))
+            .auto_shrink([false, false])
+            .show(ui, |ui| match side {
+                0 => {
+                    let mut tree = Tree {
+                        active: self.docs.get(self.active).map(|d| d.path.as_path()),
+                        collapse,
+                        reveal,
+                        picked: None,
+                    };
+                    let paths = self.files.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+                    tree.show(ui, &self.root, &paths, 0);
+                    if let Some(path) = tree.picked {
+                        if let Some(i) = self.docs.iter().position(|d| d.path == path) {
+                            self.activate_tab(i)
+                        } else {
+                            self.open(path, 0)
+                        }
+                    }
+                }
+                1 => self.cargo_panel(ui),
+                2 => self.search_panel(ui),
+                3 => self.structure(ui),
+                _ => {
+                    self.git_menu(ui);
+                }
+            });
+    }
+    fn structure(&mut self, ui: &mut Ui) {
+        let Some(d) = self.docs.get(self.active) else {
+            return;
+        };
+        let mut jump = None;
+        let mut count = 0;
+        for (line, text) in d.text.lines().enumerate() {
+            let mut words = text.split_whitespace();
+            if let Some(kind) = words.find(|s| {
+                matches!(
+                    *s,
+                    "fn" | "struct" | "trait" | "enum" | "impl" | "mod" | "type"
+                )
+            }) {
+                let Some(word) = words.next() else { continue };
+                let name = word.split(['(', '<', ';', '{']).next().unwrap_or(word);
+                if row(
+                    ui,
+                    0,
+                    if kind == "mod" {
+                        Icon::Folder
+                    } else {
+                        Icon::Rust
+                    },
+                    name,
+                    kind,
+                    false,
+                    None,
+                )
+                .on_hover_text(text.trim())
+                .clicked()
+                {
+                    jump = Some((d.path.clone(), line))
+                }
+                count += 1;
+            }
+        }
+        if count == 0 {
+            ui.add_space(10.);
+            ui.centered_and_justified(|ui| ui.weak("No symbols in this file"));
+        }
+        if let Some((path, line)) = jump {
+            self.open(path, line)
+        }
+    }
+    fn search_panel(&mut self, ui: &mut Ui) {
+        Frame::none().inner_margin(10.).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.;
+            let query = ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .hint_text("Find text or pattern")
+                    .desired_width(f32::INFINITY),
+            );
+            if self.focus_find {
+                query.request_focus();
+                self.focus_find = false
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.case, "Match case");
+                ui.checkbox(&mut self.regex, "Regex");
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Find in file").clicked()
+                    || (query.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                {
+                    self.find(false, false)
+                }
+                if ui.button("In project").clicked() {
+                    self.find(true, false)
+                }
+            });
+            ui.separator();
+            ui.add(
+                TextEdit::singleline(&mut self.replace)
+                    .hint_text("Replace with")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.label("Preview replacements");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Current file").clicked() {
+                    self.find(false, true)
+                }
+                if ui.button("Project").clicked() {
+                    self.find(true, true)
+                }
+            });
+        });
+    }
+    fn reload_workspace(&mut self) {
+        self.exec("cargo metadata --no-deps --format-version 1");
+    }
+    fn cargo_panel(&mut self, ui: &mut Ui) {
+        let targets = run::targets(&self.metadata);
+        let root = self.root.file_name().unwrap_or_default().to_string_lossy();
+        if folder(
+            ui,
+            ui.make_persistent_id(("cargo", &self.root)),
+            0,
+            Icon::Package,
+            &root,
+            "",
+            true,
+        ) {
+            if targets.is_empty() {
+                let mut pick = None;
+                for p in self.files.iter().filter(|p| p.ends_with("Cargo.toml")) {
+                    let label = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy();
+                    if row(ui, 1, Icon::Package, &label, "", false, None).clicked() {
+                        pick = Some(p.clone())
+                    }
+                }
+                if let Some(p) = pick {
+                    self.open(p, 0)
+                }
+                if !self.trusted {
+                    if row(ui, 1, Icon::Lock, "Trust workspace…", "", false, None)
+                        .on_hover_text("Enable Cargo and rust-analyzer")
+                        .clicked()
+                    {
+                        self.confirm = true
+                    }
+                } else if self.task.is_none()
+                    && row(ui, 1, Icon::Refresh, "Load targets", "", false, None).clicked()
+                {
+                    self.reload_workspace()
+                }
+            } else {
+                for group in targets.chunk_by(|a, b| a.0 == b.0) {
+                    let pkg = &group[0].0;
+                    if !folder(
+                        ui,
+                        ui.make_persistent_id(("pkg", pkg)),
+                        1,
+                        Icon::Package,
+                        pkg,
+                        "",
+                        true,
+                    ) {
+                        continue;
+                    }
+                    for (i, (_, kind, name, path)) in
+                        targets.iter().enumerate().filter(|(_, t)| t.0 == *pkg)
+                    {
+                        let runnable = matches!(kind.as_str(), "bin" | "example");
+                        let icon = if runnable {
+                            Icon::Run
+                        } else if kind == "test" {
+                            Icon::Test
+                        } else {
+                            Icon::Rust
+                        };
+                        let resp = row(ui, 2, icon, name, kind, self.target == i, None)
+                            .on_hover_text(display_path(path));
+                        if resp.clicked() {
+                            if self.target != i {
+                                self.test.clear();
+                                self.extra.clear()
+                            }
+                            self.target = i;
+                            self.open(path.clone(), 0);
+                        }
+                        if resp.double_clicked() && runnable {
+                            self.launch(run::args(&targets[i], None))
+                        }
+                    }
+                }
+            }
+            if folder(
+                ui,
+                ui.make_persistent_id("tasks"),
+                1,
+                Icon::Build,
+                "Tasks",
+                "",
+                true,
+            ) {
+                for (icon, label, cmd) in [
+                    (Icon::Check, "check", "cargo check --message-format=json"),
+                    (Icon::Build, "build", "cargo build --message-format=json"),
+                    (Icon::Run, "run", "cargo run"),
+                    (Icon::Test, "test", "cargo test --workspace"),
+                    (Icon::File, "doc", "cargo doc --no-deps"),
+                    (Icon::Config, "fmt", "cargo fmt --all -- --check"),
+                    (Icon::Check, "clippy", "cargo clippy --message-format=json"),
+                ] {
+                    if row(
+                        ui,
+                        2,
+                        icon,
+                        label,
+                        if label == "fmt" { "--check" } else { "" },
+                        false,
+                        None,
+                    )
+                    .on_hover_text(format!("Double-click to execute {cmd}"))
+                    .double_clicked()
+                    {
+                        self.exec(cmd)
+                    }
+                }
+            }
+        }
+        let Some(t) = targets.get(self.target) else {
+            return;
+        };
+        if !matches!(t.1.as_str(), "bin" | "example" | "lib" | "test") {
+            return;
+        }
+        ui.add_space(9.);
+        ui.separator();
+        ui.add_space(5.);
+        if folder(
+            ui,
+            ui.make_persistent_id("target-options"),
+            0,
+            Icon::Settings,
+            "Run options",
+            &t.2,
+            false,
+        ) {
+            Frame::none()
+                .inner_margin(Margin::symmetric(14., 8.))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 7.;
+                    if matches!(t.1.as_str(), "bin" | "example") {
+                        ui.add(
+                            TextEdit::singleline(&mut self.extra)
+                                .hint_text("Program arguments")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if ui.button("Run target").clicked() {
+                            let mut args = run::args(t, None);
+                            args.push("--".into());
+                            args.extend(self.extra.split_whitespace().map(String::from));
+                            self.launch(args)
+                        }
+                        ui.separator();
+                    }
+                    if ui.button("List tests").clicked() {
+                        let mut a = run::args(t, Some(""));
+                        a.extend(["--".into(), "--list".into()]);
+                        self.launch(a);
+                    }
+                    if self.last.last().is_some_and(|s| s == "--list") {
+                        for line in self.log.lines() {
+                            if let Some(name) = line.strip_suffix(": test") {
+                                if ui.link(name).clicked() {
+                                    self.test = name.into()
+                                }
+                            }
+                        }
+                    }
+                    ui.add(
+                        TextEdit::singleline(&mut self.test)
+                            .hint_text("Exact name or all tests")
+                            .desired_width(f32::INFINITY),
+                    );
+                    let args = run::args(t, Some(self.test.trim()));
+                    ui.add(
+                        Label::new(RichText::new(args.join(" ")).monospace().color(muted(ui)))
+                            .wrap(),
+                    );
+                    if ui.button("Test target").clicked() {
+                        self.launch(args)
+                    }
+                });
+        }
+    }
+}

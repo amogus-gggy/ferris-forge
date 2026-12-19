@@ -21,7 +21,7 @@ The repository sets one Cargo build job. Child tools inherit CARGO_BUILD_JOBS=1.
 2. Choose **Restricted · Trust** only for code you trust. This starts rust-analyzer and loads Cargo metadata. Build scripts, macros, project configuration and executables run with your permissions. Retry a navigation request if indexing is still underway.
 3. Put the caret on a Rust symbol. Use Ctrl+B for definition, Alt+F7 for references, Ctrl+Q for docs, Ctrl+Space for completion and Ctrl+P for signature help. Shift+F6 focuses the rename field. Enter the new name and review the diff. Apply edits to buffers and use **Undo group** to reverse them before further changes. Ctrl+Alt+L previews formatting.
 4. Ctrl+F opens search. Regex replacements accept capture groups. Ctrl+S saves all buffers. Build, Check, Clippy, Run, Doc and Test also save first. Ctrl+F9 builds. Compiler diagnostic links open the indicated source lines.
-5. In **Cargo**, select the package and target, choose **List tests**, click a full name and choose **Test target**. A blank name runs the target suite. Shift+F10 repeats the most recent command. Ctrl+F2 stops it. **Git** displays status and staged or unstaged diffs.
+5. In **Cargo**, select the package and target, expand **Run options**, choose **List tests**, click a full name and choose **Test target**. A blank name runs the target suite. Shift+F10 repeats the most recent command. Ctrl+F2 stops it. **Git** displays status and staged or unstaged diffs.
 
 ## Terminal and design
 
@@ -33,7 +33,7 @@ Press Alt+F12 in a trusted workspace to open an interactive shell. Use Output fo
 cargo test --locked --offline -j 1 -- --include-ignored --test-threads=1
 ```
 
-Run after caching dependencies. The ignored integration test needs rust-analyzer, rust-src, Cargo and a working native linker. It creates two temporary crates, follows a cross-crate definition, renames a public function, builds and runs the selected test twice alongside an intentionally failing unselected test. The UI test runs egui frames in memory. Neither opens a native window.
+Run after caching dependencies. The ignored integration test needs rust-analyzer, rust-src, Cargo and a working native linker. It creates two temporary crates, follows a cross-crate definition, renames a public function, builds and runs the selected test twice alongside an intentionally failing unselected test. The UI tests run egui frames in memory. The opt-in render_workspace test uses a wgpu adapter to save previews to target/preview-*.png. No native window is opened.
 
 ## Current limits
 

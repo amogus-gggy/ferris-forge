@@ -148,6 +148,28 @@ pub fn edited(s: &str, changes: &Value) -> Option<String> {
     }
     Some(out)
 }
+// A branch label is available before trust without invoking Git or following a gitdir file.
+pub fn read_branch(root: &Path) -> Option<String> {
+    let dir = root.join(".git");
+    let head = dir.join("HEAD");
+    if dir.is_symlink()
+        || head.is_symlink()
+        || !head.is_file()
+        || head.metadata().ok()?.len() > 1024
+    {
+        return None;
+    }
+    let s = fs::read_to_string(head).ok()?;
+    let s = s.trim();
+    if let Some(name) = s.strip_prefix("ref: refs/heads/") {
+        Some(name.into())
+    } else if s.len() >= 8 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s[..8].into())
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

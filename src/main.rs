@@ -1,6 +1,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod chrome;
+mod editor;
+mod explorer;
 mod files;
+mod icons;
 mod lsp;
 mod run;
 mod terminal;
@@ -24,7 +27,11 @@ fn main() -> eframe::Result<()> {
         "RustyIDE",
         eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
-            viewport: ViewportBuilder::default().with_inner_size([1280., 820.]),
+            viewport: ViewportBuilder::default()
+                .with_icon(icons::app_icon())
+                .with_inner_size([1280., 820.])
+                .with_min_inner_size([680., 420.])
+                .with_decorations(!cfg!(windows)),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -51,6 +58,9 @@ struct Ide {
     docs: Vec<Doc>,
     active: usize,
     history: Vec<(PathBuf, usize)>,
+    forward: Vec<(PathBuf, usize)>,
+    branch: Option<String>,
+    run_choice: usize,
     trusted: bool,
     confirm: bool,
     server: Option<lsp::Server>,
@@ -112,6 +122,9 @@ impl Ide {
             .unwrap_or_default();
         let mut app = Self {
             files: scan(&root),
+            branch: read_branch(&root),
+            run_choice: saved["command"].as_u64().unwrap_or(0).min(3) as usize,
+            forward: vec![],
             root,
             docs: vec![],
             active: 0,
@@ -124,7 +137,7 @@ impl Ide {
             task: None,
             last: vec![],
             log: String::new(),
-            status: "Restricted mode · editing only".into(),
+            status: String::new(),
             input: String::new(),
             metadata: Value::Null,
             target: 0,
@@ -144,7 +157,7 @@ impl Ide {
             terminal_view: false,
             terminal: None,
             tree: saved["tree"].as_bool().unwrap_or(true),
-            zoom: saved["zoom"].as_f64().unwrap_or(15.) as f32,
+            zoom: saved["zoom"].as_f64().unwrap_or(14.) as f32,
             light: saved["light"].as_bool().unwrap_or(false),
             tick: Instant::now(),
             state,
@@ -192,7 +205,7 @@ impl Ide {
                 })
             })
             .collect::<Vec<_>>();
-        json!({"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
+        json!({"command":self.run_choice,"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
     }
     fn persist(&mut self) {
         if let Err(e) = fs::create_dir_all(self.state.parent().unwrap())
@@ -221,12 +234,34 @@ impl Ide {
             }
         }
     }
+    fn navigate(&mut self, forward: bool) {
+        let Some((path, cursor)) = (if forward {
+            self.forward.pop()
+        } else {
+            self.history.pop()
+        }) else {
+            return;
+        };
+        let Some(i) = self.ensure(&path) else { return };
+        if let Some(old) = self.docs.get(self.active) {
+            let dest = if forward {
+                &mut self.history
+            } else {
+                &mut self.forward
+            };
+            dest.push((old.path.clone(), old.cursor));
+        }
+        self.active = i;
+        self.docs[i].jump = Some(cursor);
+        self.focus_edit = true;
+    }
     fn open(&mut self, p: PathBuf, line: usize) {
         let old = self
             .docs
             .get(self.active)
             .map(|d| (d.path.clone(), d.cursor));
         if let Some(i) = self.ensure(&p) {
+            self.forward.clear();
             if let Some(prev) = old {
                 self.history.push(prev)
             }

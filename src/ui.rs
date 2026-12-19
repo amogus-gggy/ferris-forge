@@ -1,40 +1,6 @@
 use super::*;
 use std::io::Write;
-const MINT: Color32 = Color32::from_rgb(47, 186, 157);
-const ORANGE: Color32 = Color32::from_rgb(239, 146, 83);
-fn highlight(ui: &Ui, s: &str, size: f32) -> std::sync::Arc<Galley> {
-    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"//[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|\b(fn|mut|let|self|pub|struct|enum|use|impl|mod|match|if|else|for|in|loop|return|const|async|await|trait|type|where|ref|true|false|unsafe|as|crate|super|move|while|static|dyn|[0-9]+)\b|\b[A-Z]\w*"#).unwrap()
-    });
-    let mut job = text::LayoutJob::default();
-    let mut start = 0;
-    let normal = ui.visuals().text_color();
-    for m in TOKEN.find_iter(s) {
-        job.append(
-            &s[start..m.start()],
-            0.,
-            TextFormat::simple(FontId::monospace(size), normal),
-        );
-        let color = match m.as_str().as_bytes()[0] {
-            b'/' | b'#' => Color32::from_rgb(123, 145, 157),
-            b'"' => MINT,
-            b'A'..=b'Z' => Color32::from_rgb(106, 157, 231),
-            _ => ORANGE,
-        };
-        job.append(
-            m.as_str(),
-            0.,
-            TextFormat::simple(FontId::monospace(size), color),
-        );
-        start = m.end()
-    }
-    job.append(
-        &s[start..],
-        0.,
-        TextFormat::simple(FontId::monospace(size), normal),
-    );
-    ui.fonts(|f| f.layout_job(job))
-}
+const ORANGE: Color32 = chrome::rgb(0xe59964);
 impl Drop for Ide {
     fn drop(&mut self) {
         self.persist()
@@ -49,6 +15,7 @@ impl Ide {
     fn poll(&mut self) {
         if self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
+            self.branch = read_branch(&self.root);
             for d in &mut self.docs {
                 if let Ok(fresh) = Doc::load(&d.path) {
                     if d.raw != fresh.raw {
@@ -118,6 +85,12 @@ impl Ide {
                     }
                     Err(TryRecvError::Disconnected) => {
                         if let Ok(Some(code)) = task.child.try_wait() {
+                            if !code.success()
+                                && self.last.get(1).is_some_and(|arg| arg == "metadata")
+                                && !self.terminal_view
+                            {
+                                self.bottom = true;
+                            }
                             let status = if task.stopped {
                                 "Stopped"
                             } else if !code.success() {
@@ -158,7 +131,33 @@ impl Ide {
             },
         ));
         chrome::theme(ctx, self.light);
-        let hot = |mods, key| ctx.input_mut(|i| i.consume_key(mods, key));
+        let shell_focused = self.bottom
+            && self.terminal_view
+            && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
+        let enabled = !self.confirm && !shell_focused;
+        let hot = |mods, key| enabled && ctx.input_mut(|i| i.consume_key(mods, key));
+        if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::O) {
+            self.pick_folder()
+        } else if hot(Modifiers::CTRL, Key::O) {
+            self.pick_file()
+        }
+        let count = self.docs.len();
+        if count > 1 {
+            if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+                self.activate_tab((self.active + count - 1) % count)
+            } else if hot(Modifiers::CTRL, Key::Tab) {
+                self.activate_tab((self.active + 1) % count)
+            }
+        }
+        if hot(Modifiers::CTRL, Key::W) && !self.docs.is_empty() {
+            self.close_tab(self.active)
+        }
+        if hot(Modifiers::CTRL | Modifiers::ALT, Key::ArrowLeft) {
+            self.navigate(false)
+        }
+        if hot(Modifiers::CTRL | Modifiers::ALT, Key::ArrowRight) {
+            self.navigate(true)
+        }
         if hot(Modifiers::CTRL, Key::S) {
             self.save_all();
         }
@@ -201,85 +200,12 @@ impl Ide {
         }
         self.chrome(ctx);
         if self.bottom {
-            TopBottomPanel::bottom("output")
-                .resizable(true)
-                .default_height(240.)
-                .show(ctx, |ui| {
-                    if self.terminal_view {
-                        self.shell_panel(ui);
-                        return;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.strong("OUTPUT");
-                        if ui.button("Terminal").clicked() {
-                            self.toggle_terminal()
-                        }
-                        ui.monospace(self.last.join(" "));
-                        if ui.button("Copy").clicked() {
-                            ui.output_mut(|o| o.copied_text = self.log.clone())
-                        }
-                        if ui.button("×").clicked() {
-                            self.bottom = false
-                        }
-                    });
-                    if let Some(t) = &mut self.task {
-                        ui.horizontal(|ui| {
-                            ui.text_edit_singleline(&mut self.input);
-                            if ui.button("Send").clicked() {
-                                if let Some(w) = &mut t.child.stdin {
-                                    let _ = writeln!(w, "{}", self.input);
-                                    self.input.clear()
-                                }
-                            }
-                            if ui.button("EOF").clicked() {
-                                t.child.stdin.take();
-                            }
-                        });
-                    }
-                    ScrollArea::both()
-                        .stick_to_bottom(self.task.is_some())
-                        .show(ui, |ui| {
-                            let mut go = None;
-                            for (p, line, label) in &self.hits {
-                                if ui
-                                    .link(format!(
-                                        "{}:{}   {}",
-                                        p.strip_prefix(&self.root).unwrap_or(p).display(),
-                                        line + 1,
-                                        label
-                                    ))
-                                    .clicked()
-                                {
-                                    go = Some((p.clone(), *line))
-                                }
-                            }
-                            if let Some((p, line)) = go {
-                                self.open(p, line)
-                            }
-                            ui.monospace(&self.log)
-                        });
-                });
+            self.bottom_panel(ctx)
         }
         self.panels(ctx);
         if self.confirm {
-            Window::new("Trust this workspace?").collapsible(false).show(ctx,|ui|{
-                ui.label(self.root.display().to_string());
-                ui.label("Cargo, build scripts, macros and project tools can execute code with your permissions.");
-                ui.label("Trust lasts until you switch projects or quit.");
-                ui.horizontal(|ui|{
-                    if ui.button("Trust and load").clicked(){
-                        self.confirm=false;
-                        self.trusted=true;
-                        self.analyze();
-                        let shell=self.bottom&&self.terminal_view;
-                        self.exec("cargo metadata --no-deps --format-version 1");
-                        if shell{self.toggle_terminal()}
-                        self.cargo_open=true;self.side=0;
-                        self.tree=ctx.screen_rect().width()>970.
-                    }
-                    if ui.button("Keep restricted").clicked(){self.confirm=false}
-                });
-            });
+            self.trust_dialog(ctx);
+            return;
         }
         if let Some((path, old, items)) = &self.completions {
             let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -329,12 +255,31 @@ impl Ide {
                 .show(ctx, |ui| {
                     ScrollArea::both().max_height(420.).show(ui, |ui| {
                         for (p, old, new) in &self.preview {
-                            ui.strong(p.display().to_string());
-                            ui.monospace(
-                                similar::TextDiff::from_lines(old, new)
-                                    .unified_diff()
+                            ui.heading(
+                                p.strip_prefix(&self.root)
+                                    .unwrap_or(p)
+                                    .display()
                                     .to_string(),
                             );
+                            let diff = similar::TextDiff::from_lines(old, new)
+                                .unified_diff()
+                                .to_string();
+                            let mut job = text::LayoutJob::default();
+                            for line in diff.split_inclusive('\n') {
+                                let color = match line.as_bytes().first() {
+                                    Some(b'+') => chrome::green(ui),
+                                    Some(b'-') => chrome::tone(ui, 0xf28b82, 0xb82a34),
+                                    Some(b'@') => ui.visuals().hyperlink_color,
+                                    _ => chrome::ink(ui),
+                                };
+                                job.append(
+                                    line,
+                                    0.,
+                                    TextFormat::simple(FontId::monospace(13.), color),
+                                );
+                            }
+                            ui.label(job);
+                            ui.separator();
                         }
                     });
                     ui.horizontal(|ui| {
@@ -350,267 +295,25 @@ impl Ide {
     }
 }
 impl Ide {
-    pub fn sidebar(&mut self, ui: &mut Ui, side: usize) {
-        ui.horizontal(|ui| {
-            ui.strong(["Project", "Cargo", "Find", "Structure", "Git"][side]);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("−").clicked() {
-                    if side == 1 {
-                        self.cargo_open = false
-                    } else {
-                        self.tree = false
-                    }
-                }
-                if side == 0 && ui.button("↻").on_hover_text("Refresh").clicked() {
-                    self.files = scan(&self.root)
-                }
-            });
-        });
-        ui.add_space(4.);
-        ui.separator();
-        ScrollArea::both()
-            .id_salt(("sidebar", side))
-            .show(ui, |ui| match side {
-                0 => {
-                    ui.horizontal(|ui| {
-                        ui.strong(self.root.file_name().unwrap_or_default().to_string_lossy());
-                        ui.weak(self.root.display().to_string());
-                    });
-                    let pick = tree(
-                        ui,
-                        &self.root,
-                        &self.files,
-                        self.docs.get(self.active).map(|d| d.path.as_path()),
-                    );
-                    if let Some(p) = pick {
-                        self.open(p, 0)
-                    }
-                }
-                1 => {
-                    if !self.trusted {
-                        ui.add_space(10.);
-                        ui.label("Cargo requires workspace trust.");
-                        if ui.button("Trust workspace…").clicked() {
-                            self.confirm = true
-                        }
-                        return;
-                    }
-                    ui.menu_button("Workspace  ›", |ui| {
-                        for (label, cmd) in [
-                            (
-                                "Reload workspace",
-                                "cargo metadata --no-deps --format-version 1",
-                            ),
-                            ("Toolchain", "rustup show"),
-                            ("Clippy", "cargo clippy --message-format=json"),
-                            ("Format check", "cargo fmt --all -- --check"),
-                            ("Documentation", "cargo doc --no-deps"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                self.exec(cmd)
-                            }
-                        }
-                        if ui.button("Restart analyzer").clicked() {
-                            self.analyze()
-                        }
-                    });
-                    ui.separator();
-                    let targets = run::targets(&self.metadata);
-                    for group in targets.chunk_by(|a, b| a.0 == b.0) {
-                        let pkg = &group[0].0;
-                        CollapsingHeader::new(format!("📦  {pkg}"))
-                            .id_salt(("pkg", pkg))
-                            .default_open(true)
-                            .show(ui, |ui| {
-                                for (i, (_, k, n, p)) in
-                                    targets.iter().enumerate().filter(|(_, t)| t.0 == *pkg)
-                                {
-                                    let row = ui.selectable_label(
-                                        self.target == i,
-                                        format!("{n}   ·   {k}"),
-                                    );
-                                    if row.clicked() {
-                                        self.target = i;
-                                        self.open(p.clone(), 0)
-                                    }
-                                    if row.double_clicked()
-                                        && matches!(k.as_str(), "bin" | "example")
-                                    {
-                                        self.launch(run::args(&targets[i], None))
-                                    }
-                                }
-                            });
-                    }
-                    if let Some(t) = targets.get(self.target) {
-                        if matches!(t.1.as_str(), "bin" | "example") {
-                            ui.label("Program arguments");
-                            ui.text_edit_singleline(&mut self.extra);
-                            if ui.button("▶ Run target").clicked() {
-                                let mut a = run::args(t, None);
-                                a.push("--".into());
-                                a.extend(self.extra.split_whitespace().map(String::from));
-                                self.launch(a)
-                            }
-                        }
-                        if matches!(t.1.as_str(), "bin" | "lib" | "test" | "example") {
-                            if ui.button("List tests").clicked() {
-                                let mut a = run::args(t, Some(""));
-                                a.extend(["--".into(), "--list".into()]);
-                                self.launch(a)
-                            }
-                            if self.last.last().is_some_and(|a| a == "--list") {
-                                for line in self.log.lines() {
-                                    if let Some(name) = line.strip_suffix(": test") {
-                                        if ui.link(name).clicked() {
-                                            self.test = name.into()
-                                        }
-                                    }
-                                }
-                            }
-                            ui.label("Exact test · blank for all");
-                            ui.add(
-                                TextEdit::singleline(&mut self.test).hint_text("tests::adds_two"),
-                            );
-                            let args = run::args(t, Some(self.test.trim()));
-                            ui.monospace(args.join(" "));
-                            if ui.button("▶ Test target").clicked() {
-                                self.launch(args)
-                            }
-                        }
-                    }
-                }
-                2 => {
-                    ui.strong("SEARCH");
-                    let f =
-                        ui.add(TextEdit::singleline(&mut self.search).hint_text("Text or pattern"));
-                    if self.focus_find {
-                        f.request_focus();
-                        self.focus_find = false
-                    }
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.regex, "Regex");
-                        ui.checkbox(&mut self.case, "Match case");
-                    });
-                    if ui.button("Find in file").clicked()
-                        || (f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                    {
-                        self.find(false, false)
-                    }
-                    if ui.button("Find in project").clicked() {
-                        self.find(true, false)
-                    }
-                    ui.add(TextEdit::singleline(&mut self.replace).hint_text("Replace with"));
-                    if ui.button("Preview file replacement").clicked() {
-                        self.find(false, true)
-                    }
-                    if ui.button("Preview project replacement").clicked() {
-                        self.find(true, true)
-                    }
-                }
-                3 => {
-                    let mut go = None;
-                    if let Some(d) = self.docs.get(self.active) {
-                        for (i, line) in d.text.lines().enumerate() {
-                            if line.split_whitespace().any(|s| {
-                                matches!(
-                                    s,
-                                    "fn" | "struct" | "trait" | "enum" | "impl" | "mod" | "type"
-                                )
-                            }) {
-                                if ui.link(line.trim()).clicked() {
-                                    go = Some((d.path.clone(), i))
-                                }
-                            }
-                        }
-                    }
-                    if let Some((p, i)) = go {
-                        self.open(p, i)
-                    }
-                }
-                _ => {
-                    for (label, cmd) in [
-                        ("Changes", "git status --short --branch"),
-                        ("Working tree", "git diff --no-ext-diff"),
-                        ("Staged", "git diff --cached --no-ext-diff"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            self.exec(cmd)
-                        }
-                    }
-                }
-            });
-    }
     pub fn editor(&mut self, ui: &mut Ui) {
         if self.docs.is_empty() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(100.);
-                ui.heading("RustyIDE");
-                ui.label("Open a folder or select a project file");
-            });
+            self.empty_editor(ui);
             return;
         }
-        let mut close = None;
-        ui.horizontal(|ui| {
-            ui.menu_button("•••", |ui| {
-                for (label, method) in [
-                    ("Definition    Ctrl+B", "definition"),
-                    ("Type", "typeDefinition"),
-                    ("Implementations", "implementation"),
-                    ("Usages    Alt+F7", "references"),
-                    ("Docs    Ctrl+Q", "hover"),
-                    ("Complete    Ctrl+Space", "completion"),
-                    ("Format    Ctrl+Alt+L", "formatting"),
-                ] {
-                    if ui.button(label).clicked() {
-                        self.ask(method);
-                        ui.close_menu()
-                    }
-                }
-                if ui.button("Rename    Shift+F6").clicked() {
-                    self.rename_open = true;
-                    ui.close_menu()
-                }
-                if !self.undo.is_empty() && ui.button("Undo group").clicked() {
-                    self.apply(true);
-                    ui.close_menu()
-                }
-            });
-            ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (i, d) in self.docs.iter().enumerate() {
-                        let name = format!(
-                            "{}{}",
-                            d.path.file_name().unwrap().to_string_lossy(),
-                            if d.dirty() { " •" } else { "" }
-                        );
-                        if ui
-                            .selectable_label(self.active == i, name)
-                            .on_hover_text(d.path.display().to_string())
-                            .clicked()
-                        {
-                            self.active = i;
-                            self.focus_edit = true
-                        }
-                        if !d.dirty() && ui.small_button("×").clicked() {
-                            close = Some(i)
-                        }
-                        ui.separator();
-                    }
-                });
-            });
-        });
-        if let Some(i) = close {
-            self.docs.remove(i);
-            if i <= self.active {
-                self.active = self.active.saturating_sub(1)
-            }
+        ui.spacing_mut().item_spacing.y = 0.;
+        self.tabs(ui);
+        if self.docs.is_empty() {
             return;
         }
         if self.rename_open || ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F6)) {
-            let focus = !self.rename_open;
+            let focus = !self.rename_open || ui.memory(|m| m.focused().is_none());
             self.rename_open = true;
             ui.horizontal(|ui| {
-                let r = ui.add(TextEdit::singleline(&mut self.rename).hint_text("New name"));
+                let r = ui.add(
+                    TextEdit::singleline(&mut self.rename)
+                        .id(Id::new("rename-field"))
+                        .hint_text("New name"),
+                );
                 if focus {
                     r.request_focus()
                 }
@@ -651,76 +354,7 @@ impl Ide {
                 });
             }
         }
-        ui.separator();
-        let size = self.zoom;
-        let height = ui.fonts(|f| f.row_height(&FontId::monospace(size)));
-        let mut scroll = ScrollArea::both().id_salt(("editor", &d.path));
-        if let Some(c) = d.jump {
-            let line = d.text.chars().take(c).filter(|c| *c == '\n').count();
-            scroll = scroll.vertical_scroll_offset(line.saturating_sub(5) as f32 * height)
-        }
-        scroll.show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                let count = d.text.matches('\n').count() + 1;
-                let gutter = ((count.to_string().len() + 2) as f32 * size * 0.65).max(55.);
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(gutter, height * count as f32), Sense::hover());
-                let first = ((ui.clip_rect().top() - rect.top()) / height) as usize;
-                let last = ((ui.clip_rect().bottom() - rect.top()) / height) as usize;
-                let current = d.text.chars().take(d.cursor).filter(|c| *c == '\n').count();
-                let y = rect.top() + current as f32 * height;
-                ui.painter().rect_filled(
-                    Rect::from_min_size(pos2(rect.left(), y), vec2(ui.clip_rect().width(), height)),
-                    0.,
-                    ui.visuals().faint_bg_color,
-                );
-                ui.painter().vline(
-                    rect.right(),
-                    rect.y_range(),
-                    ui.visuals().widgets.noninteractive.bg_stroke,
-                );
-                for n in first..=last.min(count - 1) {
-                    ui.painter().text(
-                        rect.right_top() + vec2(-6., height * n as f32),
-                        Align2::RIGHT_TOP,
-                        n + 1,
-                        FontId::monospace(size),
-                        if n == current {
-                            ui.visuals().text_color()
-                        } else {
-                            Color32::from_rgb(92, 106, 128)
-                        },
-                    );
-                }
-                let id = ui.make_persistent_id(&d.path);
-                let mut out = TextEdit::multiline(&mut d.text)
-                    .id(id)
-                    .font(FontId::monospace(size))
-                    .code_editor()
-                    .lock_focus(true)
-                    .frame(false)
-                    .interactive(!d.readonly)
-                    .desired_width(ui.available_width().max(400.))
-                    .desired_rows(30)
-                    .layouter(&mut |ui, s, _| highlight(ui, s, size))
-                    .show(ui);
-                if self.focus_edit {
-                    out.response.request_focus();
-                    self.focus_edit = false
-                }
-                if let Some(c) = d.jump.take() {
-                    d.cursor = c.min(d.text.chars().count());
-                    out.state
-                        .cursor
-                        .set_char_range(Some(text::CCursorRange::one(text::CCursor::new(
-                            d.cursor,
-                        ))));
-                    out.state.store(ui.ctx(), id)
-                } else if let Some(range) = out.cursor_range {
-                    d.cursor = range.primary.ccursor.index
-                }
-            });
-        });
+        self.code_view(ui);
     }
 }
 
@@ -755,6 +389,71 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert!(reopened.docs[reopened.active].text.ends_with("// draft"));
         assert!(!reopened.save_all());
         assert_eq!(fs::read_to_string(path).unwrap(), "// changed externally");
+    }
+    #[test]
+    fn title_menu_and_tabs_respond_to_pointer_input() {
+        let (_dir, mut ide) = setup();
+        let ctx = Context::default();
+        chrome::install_fonts(&ctx);
+        let frame = |ide: &mut Ide, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 820.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| ide.draw(ctx),
+            )
+        };
+        let click = |ide: &mut Ide, pos| {
+            for pressed in [true, false] {
+                let _ = frame(
+                    ide,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let position = |output: &FullOutput, title: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t)
+                        if t.galley.text() == title && (title != "Cargo.toml" || t.pos.y < 85.) =>
+                    {
+                        Some(t.pos + t.galley.size() / 2.)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing label {title}"))
+        };
+        let _ = frame(&mut ide, vec![]);
+        let out = frame(&mut ide, vec![]);
+        let manifest = position(&out, "Cargo.toml");
+        assert!(ide.docs[ide.active].path.ends_with("lib.rs"));
+        click(&mut ide, pos2(48., 21.));
+        let out = frame(&mut ide, vec![]);
+        click(&mut ide, position(&out, "Find"));
+        assert_eq!(ide.side, 2);
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+        let _ = frame(&mut ide, vec![]);
+        let out = frame(&mut ide, vec![]);
+        let tab = position(&out, "Cargo.toml");
+        assert!((tab.x - manifest.x).abs() < 1.);
+        click(&mut ide, tab);
+        assert!(ide.docs[ide.active].path.ends_with("Cargo.toml"));
+        ide.navigate(false);
+        assert!(ide.docs[ide.active].path.ends_with("lib.rs"));
+        ide.navigate(true);
+        assert!(ide.docs[ide.active].path.ends_with("Cargo.toml"));
     }
     #[test]
     fn headless_ui_and_restricted_mode() {
@@ -856,44 +555,224 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
     }
 }
 
-fn tree(ui: &mut Ui, root: &Path, files: &[PathBuf], active: Option<&Path>) -> Option<PathBuf> {
-    let mut pick = None;
-    let mut folders = std::collections::BTreeMap::<PathBuf, Vec<PathBuf>>::new();
-    for p in files {
-        if p.parent() != Some(root) {
-            if let Some(name) = p.strip_prefix(root).ok()?.components().next() {
-                folders.entry(root.join(name)).or_default().push(p.clone())
-            }
-        }
-    }
-    for (folder, children) in folders {
-        CollapsingHeader::new(format!("📁  {}", folder.file_name()?.to_string_lossy()))
-            .id_salt(&folder)
-            .default_open(folder.ends_with("src") || active.is_some_and(|p| p.starts_with(&folder)))
-            .show(ui, |ui| {
-                if let Some(child) = tree(ui, &folder, &children, active) {
-                    pick = Some(child)
-                }
+#[cfg(test)]
+#[path = "render_test.rs"]
+mod render_test;
+
+impl Ide {
+    fn bottom_panel(&mut self, ctx: &Context) {
+        use chrome::{heading, muted, strip, tool};
+        use icons::Icon;
+        TopBottomPanel::bottom("output")
+            .frame(chrome::panel_frame(ctx).outer_margin(Margin {
+                left: 2.,
+                right: 2.,
+                top: 4.,
+                bottom: 0.,
+            }))
+            .resizable(true)
+            .show_separator_line(false)
+            .default_height(240.)
+            .height_range(116.0..=(ctx.available_rect().height() - 180.).max(116.))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                strip(ui, 36., |ui| {
+                    for (terminal, title) in [(false, "Output"), (true, "Terminal")] {
+                        let active = self.terminal_view == terminal;
+                        let text = RichText::new(title).font(heading()).color(if active {
+                            ui.visuals().text_color()
+                        } else {
+                            muted(ui)
+                        });
+                        let r = ui.add_sized(
+                            [chrome::measure(ui, title) + 20., 28.],
+                            Button::new(text).frame(false),
+                        );
+                        if active {
+                            let y = ui.max_rect().bottom() - 1.5;
+                            ui.painter().hline(
+                                r.rect.x_range(),
+                                y,
+                                Stroke::new(2.0_f32, ui.visuals().hyperlink_color),
+                            );
+                        } else if r.clicked() {
+                            if terminal {
+                                self.toggle_terminal()
+                            } else {
+                                self.terminal_view = false
+                            }
+                        }
+                    }
+                    ui.add_space(8.);
+                    let width = (ui.available_width() - 110.).max(1.);
+                    let text = if self.terminal_view {
+                        if cfg!(windows) {
+                            "cmd.exe".to_string()
+                        } else {
+                            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+                        }
+                    } else {
+                        self.last.join(" ")
+                    };
+                    ui.add_sized(
+                        [width, 22.],
+                        Label::new(RichText::new(&text).color(muted(ui)).monospace()).truncate(),
+                    )
+                    .on_hover_text(text);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if tool(ui, Icon::Hide, "Hide panel", false).clicked() {
+                            self.bottom = false
+                        }
+                        if self.terminal_view {
+                            self.shell_tools(ui)
+                        } else {
+                            if tool(ui, Icon::Copy, "Copy output", false).clicked() {
+                                ui.output_mut(|o| o.copied_text = self.log.clone())
+                            }
+                            if let Some(t) = &mut self.task {
+                                if tool(ui, Icon::Stop, "Stop    Ctrl+F2", false).clicked() {
+                                    t.stop()
+                                }
+                            } else if !self.last.is_empty()
+                                && tool(ui, Icon::Refresh, "Repeat    Shift+F10", false).clicked()
+                            {
+                                self.launch(self.last.clone())
+                            }
+                        }
+                    });
+                });
+                ui.spacing_mut().item_spacing.y = 5.;
+                Frame::none()
+                    .inner_margin(Margin::symmetric(12., 8.))
+                    .show(ui, |ui| {
+                        if self.terminal_view {
+                            self.shell_panel(ui);
+                            return;
+                        }
+                        if let Some(t) = &mut self.task {
+                            if t.child.stdin.is_some() {
+                                ui.horizontal(|ui| {
+                                    let input = ui.add(
+                                        TextEdit::singleline(&mut self.input)
+                                            .hint_text("Program input"),
+                                    );
+                                    if ui.button("Send").clicked()
+                                        || input.lost_focus()
+                                            && ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
+                                        if let Some(w) = &mut t.child.stdin {
+                                            let _ = writeln!(w, "{}", self.input);
+                                            self.input.clear();
+                                            input.request_focus()
+                                        }
+                                    }
+                                    if ui.button("EOF").clicked() {
+                                        t.child.stdin.take();
+                                    }
+                                });
+                            }
+                        }
+                        ScrollArea::both()
+                            .stick_to_bottom(self.task.is_some())
+                            .show(ui, |ui| {
+                                if self.hits.is_empty()
+                                    && self.log.is_empty()
+                                    && self.task.is_none()
+                                {
+                                    ui.label(
+                                        RichText::new("Build with Ctrl+F9 to see compiler output.")
+                                            .color(muted(ui)),
+                                    );
+                                }
+                                let mut go = None;
+                                for (p, line, label) in &self.hits {
+                                    ui.horizontal(|ui| {
+                                        let path =
+                                            p.strip_prefix(&self.root).unwrap_or(p).display();
+                                        if ui.link(format!("{}:{}", path, line + 1)).clicked() {
+                                            go = Some((p.clone(), *line))
+                                        }
+                                        ui.monospace(label);
+                                    });
+                                }
+                                if let Some((p, line)) = go {
+                                    self.open(p, line)
+                                }
+                                ui.monospace(&self.log);
+                            });
+                    });
             });
     }
-    for p in files.iter().filter(|p| p.parent() == Some(root)) {
-        let (mark, color) = match p.extension().and_then(|e| e.to_str()) {
-            Some("rs") => ("R", ORANGE),
-            Some("toml" | "lock") => ("📦", ORANGE),
-            Some("md") => ("M", Color32::from_rgb(98, 151, 239)),
-            _ => ("=", ui.visuals().weak_text_color()),
-        };
-        let name = p.file_name()?.to_string_lossy();
-        if ui
-            .horizontal(|ui| {
-                ui.add_space(15.);
-                ui.colored_label(color, RichText::new(mark).monospace());
-                ui.selectable_label(active == Some(p), name).clicked()
-            })
-            .inner
-        {
-            pick = Some(p.clone())
+
+    fn trust_dialog(&mut self, ctx: &Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.confirm = false;
+            return;
         }
+        Area::new(Id::new("trust-shade"))
+            .order(Order::Middle)
+            .fixed_pos(Pos2::ZERO)
+            .movable(false)
+            .show(ctx, |ui| {
+                let rect = ctx.screen_rect();
+                ui.allocate_rect(rect, Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0., Color32::from_black_alpha(108));
+            });
+        Window::new("Trust workspace")
+            .collapsible(false)
+            .title_bar(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(Order::Foreground)
+            .frame(Frame::window(&ctx.style()).inner_margin(20.))
+            .show(ctx, |ui| self.trust_content(ui));
     }
-    pick
+
+    fn trust_content(&mut self, ui: &mut Ui) {
+        ui.set_width(400.);
+        ui.spacing_mut().item_spacing.y = 10.;
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
+            let amber = chrome::tone(ui, 0xe2b378, 0x955f1b);
+            icons::draw(ui.painter(), r.center(), icons::Icon::Lock, amber);
+            ui.label(
+                RichText::new("Trust this workspace?")
+                    .font(chrome::heading())
+                    .size(16.),
+            );
+        });
+        let path = chrome::display_path(&self.root);
+        let label = RichText::new(&path).monospace().color(chrome::muted(ui));
+        ui.add(Label::new(label).truncate()).on_hover_text(path);
+        ui.label("Cargo, macros and build scripts can run code with your permissions.");
+        ui.label(
+            "You can keep editing in restricted mode. Trust lasts until you close this project.",
+        );
+        ui.add_space(3.);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let button = Button::new(RichText::new("Trust and load").color(Color32::WHITE))
+                    .fill(chrome::rgb(0x316ac5));
+                if ui.add(button).clicked() {
+                    self.confirm = false;
+                    self.trusted = true;
+                    self.analyze();
+                    let was_visible = self.bottom;
+                    let shell = was_visible && self.terminal_view;
+                    self.exec("cargo metadata --no-deps --format-version 1");
+                    self.bottom = was_visible;
+                    if shell {
+                        self.toggle_terminal()
+                    }
+                    self.cargo_open = true;
+                    self.side = 0;
+                    self.tree = ui.ctx().screen_rect().width() >= 1020.;
+                }
+                if ui.button("Keep restricted").clicked() {
+                    self.confirm = false
+                }
+            });
+        });
+    }
 }

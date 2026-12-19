@@ -2601,7 +2601,9 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "eframe",
+ "image",
  "kill_tree",
+ "pollster 0.3.0",
  "portable-pty",
  "regex",
  "rfd",

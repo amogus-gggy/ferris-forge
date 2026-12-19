@@ -113,7 +113,8 @@ impl Terminal {
     fn show(&mut self, ui: &mut Ui, zoom: f32) -> Option<String> {
         let font = FontId::monospace(zoom);
         let cell = ui.fonts(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font)));
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let response = ui.interact(rect, Id::new("shell-input"), Sense::click());
         if self.focus || response.clicked() {
             response.request_focus();
             self.focus = false
@@ -188,7 +189,7 @@ impl Terminal {
         }
         let screen = self.parser.screen();
         let painter = ui.painter_at(rect);
-        let bg = Color32::from_rgb(20, 22, 25);
+        let bg = ui.visuals().panel_fill;
         painter.rect_filled(rect, 3., bg);
         for row in 0..rows {
             for col in 0..cols {
@@ -196,7 +197,7 @@ impl Terminal {
                     continue;
                 };
                 let pos = rect.min + cell * vec2(col as f32, row as f32);
-                let mut fg = color(ch.fgcolor(), Color32::from_gray(215));
+                let mut fg = color(ch.fgcolor(), ui.visuals().text_color());
                 let mut back = color(ch.bgcolor(), bg);
                 if ch.inverse() {
                     std::mem::swap(&mut fg, &mut back)
@@ -215,7 +216,7 @@ impl Terminal {
                     painter.rect_stroke(
                         Rect::from_min_size(pos, cell),
                         0.,
-                        Stroke::new(1.0_f32, Color32::WHITE),
+                        Stroke::new(1.0_f32, ui.visuals().text_color()),
                     );
                 }
             }
@@ -306,28 +307,25 @@ impl Ide {
             Err(e) => self.status = format!("Shell failed: {e}"),
         }
     }
+    pub fn shell_tools(&mut self, ui: &mut Ui) {
+        use chrome::tool;
+        use icons::Icon;
+        if let Some(t) = &self.terminal {
+            if tool(ui, Icon::Copy, "Copy screen", false).clicked() {
+                ui.output_mut(|o| o.copied_text = t.parser.screen().contents())
+            }
+            if tool(ui, Icon::Close, "End session", false).clicked() {
+                self.terminal = None
+            }
+        } else if tool(ui, Icon::Add, "Start shell", false).clicked() {
+            self.start_shell()
+        }
+    }
     pub fn shell_panel(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("Terminal");
-            if ui.button("Output").clicked() {
-                self.terminal_view = false
-            }
-            if let Some(t) = &self.terminal {
-                if t.ended {
-                    ui.label("Exited");
-                }
-                if ui.button("Copy screen").clicked() {
-                    ui.output_mut(|o| o.copied_text = t.parser.screen().contents())
-                }
-                if ui.button("End session").clicked() {
-                    self.terminal = None
-                }
-            }
-            if ui.button("×").clicked() {
-                self.bottom = false
-            }
-        });
         if let Some(t) = &mut self.terminal {
+            if t.ended {
+                ui.label("Shell exited. Close the session to start another.");
+            }
             if let Some(err) = t.show(ui, self.zoom) {
                 self.status = err
             }

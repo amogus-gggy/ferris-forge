@@ -1,0 +1,460 @@
+use super::*;
+use chrome::{action, heading, ink, measure, muted, popup, strip, text_at, tone, tool};
+use icons::{draw, file_icon, file_mark, Icon};
+use std::sync::LazyLock;
+
+fn line_height(size: f32) -> f32 {
+    (size * 1.52).round()
+}
+
+fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Galley> {
+    static RUST: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+        r##"//[^\n]*|(?s:/\*.*?\*/)|#!?\[[^\n\]]*\]|r#"[^"]*"#|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|\b[0-9][\w.]*|\b[A-Za-z_]\w*!?"##
+    ).unwrap()
+    });
+    static TOML: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?m)^[ \t]*\[[^\n]*\]|#[^\n]*|"(?:\\.|[^"\\])*"|'[^'\n]*'|[\w.-]+"#)
+            .unwrap()
+    });
+    static MARKDOWN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?m)^#+ [^\n]*|\x60[^\x60\n]*\x60|\*\*[^*\n]*\*\*|\[[^]\n]*\]\([^)\n]*\)",
+        )
+        .unwrap()
+    });
+    let mut job = text::LayoutJob::default();
+    let normal = tone(ui, 0xbcbec4, 0x26292d);
+    let keyword = tone(ui, 0xcf8e6d, 0x95450f);
+    let number = tone(ui, 0x6aabda, 0x1555a6);
+    let string = tone(ui, 0x6aab73, 0x177341);
+    let comment = tone(ui, 0x85898f, 0x70767e);
+    let function = tone(ui, 0x56a8f5, 0x1459ae);
+    let attr = tone(ui, 0xc4a16a, 0x88631c);
+    let symbol = tone(ui, 0xbd9ddb, 0x7f42a1);
+    let mut append = |text: &str, color| {
+        job.append(
+            text,
+            0.,
+            TextFormat {
+                line_height: Some(line_height(size)),
+                ..TextFormat::simple(FontId::monospace(size), color)
+            },
+        )
+    };
+    let mut start = 0;
+    let tokens = match extension {
+        "rs" => Some(&*RUST),
+        "toml" | "lock" => Some(&*TOML),
+        "md" => Some(&*MARKDOWN),
+        _ => None,
+    };
+    let mut decl = false;
+    if let Some(tokens) = tokens {
+        for m in tokens.find_iter(s) {
+            let word = m.as_str();
+            let first = word.as_bytes()[0];
+            let color = match extension {
+                "md" => match first {
+                    b'#' | b'[' => function,
+                    96 => string,
+                    _ => attr,
+                },
+                "rs" => match first {
+                    b'/' => comment,
+                    b'#' => attr,
+                    b'"' | b'\'' => string,
+                    b'0'..=b'9' => number,
+                    _ if word.starts_with("r#\"") => string,
+                    _ if decl => function,
+                    _ if word.ends_with('!') => symbol,
+                    _ if matches!(
+                        word,
+                        "fn" | "mut"
+                            | "let"
+                            | "self"
+                            | "pub"
+                            | "struct"
+                            | "enum"
+                            | "use"
+                            | "impl"
+                            | "mod"
+                            | "match"
+                            | "if"
+                            | "else"
+                            | "for"
+                            | "in"
+                            | "loop"
+                            | "return"
+                            | "const"
+                            | "async"
+                            | "await"
+                            | "trait"
+                            | "type"
+                            | "where"
+                            | "ref"
+                            | "true"
+                            | "false"
+                            | "unsafe"
+                            | "as"
+                            | "crate"
+                            | "super"
+                            | "move"
+                            | "while"
+                            | "static"
+                            | "dyn"
+                            | "extern"
+                            | "break"
+                            | "continue"
+                    ) =>
+                    {
+                        keyword
+                    }
+                    _ if matches!(word, "str" | "bool" | "char" | "usize" | "isize")
+                        || matches!(first, b'i' | b'u' | b'f')
+                            && word.len() > 1
+                            && word[1..].bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        keyword
+                    }
+                    _ if matches!(word, "Some" | "None" | "Ok" | "Err" | "Self") => symbol,
+                    _ => normal,
+                },
+                _ => match first {
+                    b'#' => comment,
+                    b'"' | b'\'' => string,
+                    b'0'..=b'9' => number,
+                    _ if word.trim_start().starts_with('[') => function,
+                    _ if word == "true" || word == "false" => keyword,
+                    _ => normal,
+                },
+            };
+            decl = word == "fn";
+            if color == normal {
+                continue;
+            }
+            append(&s[start..m.start()], normal);
+            append(word, color);
+            start = m.end();
+        }
+    }
+    append(&s[start..], normal);
+    ui.fonts(|f| f.layout_job(job))
+}
+
+impl Ide {
+    pub fn activate_tab(&mut self, index: usize) {
+        if index != self.active {
+            if let Some(d) = self.docs.get(self.active) {
+                self.history.push((d.path.clone(), d.cursor))
+            }
+            self.forward.clear();
+            self.active = index;
+        }
+        self.focus_edit = true;
+    }
+    pub fn close_tab(&mut self, i: usize) {
+        if !self.docs.get(i).is_some_and(|d| !d.dirty()) {
+            self.status = "Save this file before closing it".into();
+            return;
+        }
+        self.docs.remove(i);
+        if self.active > i || self.active == self.docs.len() {
+            self.active = self.active.saturating_sub(1)
+        }
+        self.focus_edit = true;
+    }
+    fn editor_actions(&mut self, ui: &mut Ui) {
+        for (label, keys, method) in [
+            ("Definition", "Ctrl+B", "definition"),
+            ("Type", "", "typeDefinition"),
+            ("Implementations", "", "implementation"),
+            ("Usages", "Alt+F7", "references"),
+            ("Documentation", "Ctrl+Q", "hover"),
+            ("Complete", "Ctrl+Space", "completion"),
+            ("Format", "Ctrl+Alt+L", "formatting"),
+        ] {
+            if action(ui, label, keys) {
+                self.ask(method)
+            }
+        }
+        if action(ui, "Rename…", "Shift+F6") {
+            self.rename_open = true;
+            self.focus_edit = false
+        }
+        if !self.undo.is_empty() && action(ui, "Undo group", "") {
+            self.apply(true)
+        }
+        ui.separator();
+        if action(ui, "Close tab", "Ctrl+W") {
+            self.close_tab(self.active)
+        }
+    }
+    pub fn tabs(&mut self, ui: &mut Ui) {
+        let mut close = None;
+        let mut select = None;
+        strip(ui, 40., |ui| {
+            let widths: Vec<_> = self
+                .docs
+                .iter()
+                .map(|d| {
+                    measure(
+                        ui,
+                        &d.path.file_name().unwrap_or_default().to_string_lossy(),
+                    )
+                    .min(185.)
+                        + 53.
+                })
+                .collect();
+            let available = ui.available_width() - 34.;
+            let overflow = widths.iter().sum::<f32>() + (widths.len() - 1) as f32 * 3. > available;
+            let max = if overflow { available - 31. } else { available };
+            let width_id = ui.make_persistent_id("tab-viewport");
+            let resized = ui.data_mut(|data| {
+                let changed = data.get_temp::<f32>(width_id) != Some(max);
+                data.insert_temp(width_id, max);
+                changed
+            });
+            ScrollArea::horizontal()
+                .id_salt("tabs")
+                .animated(false)
+                .max_width(max)
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        for (i, d) in self.docs.iter().enumerate() {
+                            let name = d.path.file_name().unwrap_or_default().to_string_lossy();
+                            let width = widths[i];
+                            let (r, res) = ui.allocate_exact_size(vec2(width, 28.), Sense::click());
+                            let active = i == self.active;
+                            if !active && r.intersect(ui.clip_rect()).width() < width * 0.4 {
+                                continue;
+                            }
+                            let mut color = ink(ui);
+                            if active {
+                                ui.painter()
+                                    .rect_filled(r, 5., tone(ui, 0x24364f, 0xe2edfc));
+                                ui.painter().rect_stroke(
+                                    r,
+                                    5.,
+                                    Stroke::new(1.0_f32, tone(ui, 0x365984, 0xa1c1ee)),
+                                );
+                                color = tone(ui, 0xdce8fb, 0x144e9b);
+                                if overflow && (self.focus_edit || resized) {
+                                    res.scroll_to_me(None)
+                                }
+                            } else if res.hovered() {
+                                ui.painter().rect_filled(r, 5., chrome::hover(ui));
+                            }
+                            file_mark(ui, r.left_center() + vec2(15., 0.), file_icon(&d.path));
+                            text_at(
+                                ui,
+                                r.left_center() + vec2(28., 0.),
+                                &name,
+                                FontId::proportional(13.),
+                                color,
+                                width - 51.,
+                            );
+                            let center = r.right_center() - vec2(12., 0.);
+                            let over_close = ui
+                                .ctx()
+                                .pointer_interact_pos()
+                                .is_some_and(|p| p.x >= r.right() - 22.);
+                            if d.dirty() {
+                                ui.painter().circle_filled(
+                                    center,
+                                    3.,
+                                    tone(ui, 0x8dbaff, 0x2465ac),
+                                );
+                            } else if active || res.hovered() {
+                                let over = res.hovered() && over_close;
+                                if over {
+                                    ui.painter().rect_filled(
+                                        Rect::from_center_size(center, Vec2::splat(17.)),
+                                        3.,
+                                        tone(ui, 0x43506a, 0xc3d5ec),
+                                    );
+                                }
+                                draw(
+                                    ui.painter(),
+                                    center,
+                                    Icon::Close,
+                                    if over { color } else { muted(ui) },
+                                );
+                            }
+                            if res.middle_clicked() || (res.clicked() && !d.dirty() && over_close) {
+                                close = Some(i)
+                            } else if res.clicked() {
+                                select = Some(i)
+                            }
+                            res.on_hover_text(chrome::display_path(&d.path));
+                        }
+                    });
+                });
+            if overflow {
+                let list = tool(ui, Icon::Down, "Open tabs    Ctrl+Tab", false);
+                popup(ui, &list, |ui| {
+                    ui.set_width(310.);
+                    ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                        for (i, d) in self.docs.iter().enumerate() {
+                            let name = d
+                                .path
+                                .strip_prefix(&self.root)
+                                .unwrap_or(&d.path)
+                                .to_string_lossy();
+                            if ui
+                                .add(Button::new(name).selected(self.active == i).truncate())
+                                .clicked()
+                            {
+                                select = Some(i);
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                        }
+                    });
+                });
+            }
+            let menu = tool(ui, Icon::More, "Editor actions", false);
+            popup(ui, &menu, |ui| self.editor_actions(ui))
+        });
+        if let Some(i) = close {
+            self.close_tab(i)
+        } else if let Some(i) = select {
+            self.activate_tab(i)
+        }
+    }
+    pub fn empty_editor(&mut self, ui: &mut Ui) {
+        ui.add_space((ui.available_height() / 2. - 90.).max(25.));
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("No file open")
+                    .font(heading())
+                    .color(muted(ui)),
+            );
+            ui.add_space(12.);
+            ui.allocate_ui_with_layout(vec2(204., 90.), Layout::top_down(Align::Min), |ui| {
+                if action(ui, "Open file…", "Ctrl+O") {
+                    self.pick_file()
+                }
+                if action(ui, "Open folder…", "Ctrl+Shift+O") {
+                    self.pick_folder()
+                }
+                if action(ui, "Show project", "Alt+1") {
+                    self.tree = true;
+                    self.side = 0
+                }
+            });
+        });
+    }
+
+    pub fn code_view(&mut self, ui: &mut Ui) {
+        let size = self.zoom;
+        let d = &mut self.docs[self.active];
+        let extension = d
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let height = line_height(size);
+        let gutter = ((d.text.matches('\n').count() + 1).to_string().len() as f32 * size * 0.6
+            + 31.)
+            .max(54.);
+        let mut scroll = ScrollArea::both()
+            .auto_shrink([false, false])
+            .id_salt(("editor", &d.path));
+        if let Some(c) = d.jump {
+            let line = d.text.chars().take(c).filter(|c| *c == '\n').count();
+            scroll = scroll.vertical_scroll_offset(line.saturating_sub(5) as f32 * height)
+        }
+        let rect = ui.available_rect_before_wrap();
+        let numbers = Rect::from_min_size(rect.min, vec2(gutter, rect.height()));
+        let mut code = ui.new_child(
+            UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(gutter, 0.), rect.max)),
+        );
+        let line = ui.painter().add(Shape::Noop);
+        let guides = ui.painter().add(Shape::Noop);
+        let output = scroll.show(&mut code, |ui| {
+            let id = ui.make_persistent_id(&d.path);
+            let mut out = TextEdit::multiline(&mut d.text)
+                .id(id)
+                .font(FontId::monospace(size))
+                .code_editor()
+                .lock_focus(true)
+                .frame(false)
+                .margin(Margin::symmetric(10., 4.))
+                .interactive(!d.readonly)
+                .desired_width(ui.available_width())
+                .desired_rows((rect.height() / height).floor() as usize)
+                .layouter(&mut |ui, s, _| highlight(ui, s, size, extension))
+                .show(ui);
+            if self.focus_edit {
+                out.response.request_focus();
+                self.focus_edit = false
+            }
+            if let Some(c) = d.jump.take() {
+                d.cursor = c.min(d.text.chars().count());
+                out.state
+                    .cursor
+                    .set_char_range(Some(text::CCursorRange::one(text::CCursor::new(d.cursor))));
+                out.state.clone().store(ui.ctx(), id)
+            } else if let Some(range) = out.cursor_range {
+                d.cursor = range.primary.ccursor.index
+            }
+            out
+        });
+        let out = output.inner;
+        let rows = &out.galley.rows;
+        let painter = ui.painter_at(rect);
+        let current = d.text.chars().take(d.cursor).filter(|c| *c == '\n').count();
+        let first = rows.partition_point(|row| row.rect.bottom() + out.galley_pos.y < rect.top());
+        let mut strokes = vec![];
+        let step = ui.fonts(|f| f.glyph_width(&FontId::monospace(size), ' '));
+        for (n, row) in rows.iter().enumerate().skip(first) {
+            let y = row.rect.translate(out.galley_pos.to_vec2());
+            if y.top() > rect.bottom() {
+                break;
+            }
+            if n == current {
+                painter.set(
+                    line,
+                    Shape::rect_filled(
+                        Rect::from_x_y_ranges(rect.x_range(), y.y_range()).intersect(rect),
+                        0.,
+                        ui.visuals().faint_bg_color,
+                    ),
+                );
+            }
+            painter.text(
+                pos2(numbers.right() - 13., y.center().y),
+                Align2::RIGHT_CENTER,
+                n + 1,
+                FontId::monospace((size - 1.).max(10.)),
+                if n == current {
+                    ink(ui)
+                } else {
+                    tone(ui, 0x657285, 0x8491a2)
+                },
+            );
+            let spaces = row.glyphs.iter().take_while(|g| g.chr == ' ').count();
+            for i in (4..spaces).step_by(4) {
+                let x = out.galley_pos.x + step * i as f32;
+                if x > numbers.right() && x < rect.right() {
+                    strokes.push(Shape::line_segment(
+                        [
+                            pos2(x, y.top().max(rect.top())),
+                            pos2(x, y.bottom().min(rect.bottom())),
+                        ],
+                        chrome::separator(ui),
+                    ))
+                }
+            }
+        }
+        painter.set(guides, Shape::Vec(strokes));
+        painter.vline(
+            numbers.right() - 0.5,
+            numbers.y_range(),
+            chrome::separator(ui),
+        );
+    }
+}
