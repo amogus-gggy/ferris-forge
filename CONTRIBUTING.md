@@ -47,7 +47,7 @@ cargo test --locked -- ui::render_test::render_workspace --ignored --exact
 - **Native plugins** require `cargo build --workspace --locked` before `cargo test --locked -- plugins:: --include-ignored --test-threads=1`. The Python test uses `python` on PATH with `python-lsp-server[autopep8,pyflakes]`. See the [plugin guide](slop_docs/plugins.md) for setup.
 - **Dependencies** should include the corresponding `Cargo.lock` change. After the dependencies are cached, add `--offline` to Cargo commands to verify local operation.
 
-[GitHub Actions](.github/workflows/ci.yml) builds the executable and runs the editor, shell and language service tests on Linux x64, Windows x64 with MSVC and macOS ARM64. Linux also checks formatting and offscreen rendering. The [specification](SPEC.md) defines the shipping targets and manual acceptance scenarios.
+[GitHub Actions](.github/workflows/ci.yml) builds the executable and runs the editor, shell and language service tests on Linux x64, Windows x64 with MSVC and macOS ARM64. Linux also checks formatting and offscreen rendering.
 
 ## Review checklist
 

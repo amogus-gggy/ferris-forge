@@ -94,5 +94,5 @@ This is an MVP. It supports one editor group, one running task and one shell ses
 ## Project notes
 
 - [Contributing and running tests](CONTRIBUTING.md)
-- [Product specification and milestones](SPEC.md) · [Interface design](slop_docs/design.md) · [Terminal behavior](slop_docs/terminal.md) (Russian)
+- [Interface design](slop_docs/design.md) · [Terminal behavior](slop_docs/terminal.md) (Russian)
 - [Font credits and SIL Open Font License](assets/fonts/OFL.txt) for the bundled Inter and JetBrains Mono fonts
