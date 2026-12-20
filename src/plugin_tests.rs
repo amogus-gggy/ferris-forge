@@ -1,0 +1,166 @@
+use super::*;
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+
+fn library(name: &str) -> String {
+    format!("{DLL_PREFIX}forge_{name}{DLL_SUFFIX}")
+}
+fn install(dir: &Path, name: &str) -> String {
+    let file = library(name);
+    let exe = std::env::current_exe().unwrap();
+    let source = exe.parent().unwrap().parent().unwrap().join(&file);
+    fs::copy(source, dir.join(&file)).expect("run cargo build --workspace first");
+    file
+}
+#[test]
+fn discovery_does_not_load_disabled_libraries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = library("invalid");
+    fs::write(tmp.path().join(&file), b"invalid").unwrap();
+    let mut p = Plugins::start(tmp.path().to_owned());
+    assert!(!p.enabled[&file] && p.errors.is_empty() && p.loaded.is_empty());
+    p.change(&file, true);
+    assert!(p.errors.contains_key(&file) && !p.enabled[&file]);
+    fs::write(tmp.path().join("states.json"), "broken").unwrap();
+    let p = Plugins::start(tmp.path().to_owned());
+    assert!(p.loaded.is_empty() && !p.message.is_empty());
+}
+
+#[test]
+#[ignore = "requires cargo build --workspace"]
+fn hot_plugins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let py = install(dir, "python");
+    let mut p = Plugins::start(dir.into());
+    let src = "def café(): return [1, (2)] # ()";
+    assert!(p.spans("py", src).is_empty());
+    p.change(&py, true);
+    assert_eq!(p.spans("py", src)[0], (0, 3, forge_plugin::KEYWORD));
+    let rainbow = install(dir, "rainbow_brackets");
+    p.scan().unwrap();
+    assert!(!p.enabled[&rainbow]);
+    p.change(&rainbow, true);
+    let colors = |p: &Plugins| {
+        p.spans("py", src)
+            .into_iter()
+            .filter_map(|(_, _, c)| (c >= 8).then_some(c))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(colors(&p), [8, 8, 8, 9, 9, 8]);
+    assert_eq!(p.spans("rs", "{let s=\"(\"; // []\n}").len(), 2);
+    fs::write(dir.join(&rainbow), b"broken update").unwrap();
+    p.change(&rainbow, true);
+    assert!(p.errors.contains_key(&rainbow));
+    assert_eq!(colors(&p).len(), 6);
+    install(dir, "rainbow_brackets");
+    p.change(&rainbow, true);
+    assert!(p.errors.is_empty());
+    p.change(&py, false);
+    drop(p);
+    let mut p = Plugins::start(dir.into());
+    assert!(!p.loaded.contains_key(&py));
+    assert_eq!(colors(&p).len(), 6);
+    p.change(&rainbow, false);
+    assert!(p.spans("py", src).is_empty());
+}
+
+fn wait(ide: &mut Ide, done: impl Fn(&Ide) -> bool) {
+    let start = Instant::now();
+    while !done(ide) {
+        ide.poll();
+        assert!(start.elapsed().as_secs() < 60, "{} {}", ide.status, ide.log);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+#[test]
+#[ignore = "requires workspace libraries, Python and python-lsp-server"]
+fn python_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let file = dir.join("run me.py");
+    fs::write(&file, "def twice(x):\n    return x*2\n\nprint(twice(21))\n").unwrap();
+    let mut ide = Ide::restore(dir.clone(), file, dir.join("session.json"));
+    let py = install(&dir, "python");
+    ide.plugins = Plugins::start(dir.clone());
+    ide.plugins.change(&py, true);
+    let ctx = Context::default();
+    chrome::install_fonts(&ctx);
+    let frame = |ide: &mut Ide| {
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| ide.code_view(ui));
+                ide.plugins.window(ctx);
+            },
+        );
+        ide.plugins.cache.as_ref().unwrap().4.clone()
+    };
+    ide.plugins.visible = true;
+    let first = frame(&mut ide);
+    assert!(Arc::ptr_eq(&first, &frame(&mut ide)));
+    assert!(first.job.sections.len() > 3);
+    ide.plugins.change(&py, false);
+    assert_eq!(frame(&mut ide).job.sections.len(), 1);
+    ide.plugins.change(&py, true);
+    ide.plugin_command(0);
+    assert!(ide.confirm && ide.task.is_none());
+    ide.trusted = true;
+    ide.analyze();
+    wait(&mut ide, |i| i.ready || i.server.is_none());
+    assert!(ide.ready, "{}", ide.status);
+    ide.docs[0].cursor = ide.docs[0].text.rfind("twice").unwrap() + 1;
+    ide.ask("definition");
+    wait(&mut ide, |i| i.pending.is_none());
+    assert_eq!(ide.hits.first().map(|h| h.1), Some(0), "{}", ide.status);
+    ide.docs[0].cursor = ide.docs[0].text.find("print").unwrap() + 3;
+    ide.ask("completion");
+    wait(&mut ide, |i| i.pending.is_none());
+    assert!(
+        ide.completions.take().is_some_and(|(_, _, items)| items
+            .iter()
+            .any(|item| item["textEdit"]["range"].is_object())),
+        "{}",
+        ide.status
+    );
+    ide.ask("formatting");
+    wait(&mut ide, |i| i.pending.is_none());
+    assert!(!ide.preview.is_empty(), "{}", ide.status);
+    ide.preview.clear();
+    ide.docs[0].cursor = 5;
+    ide.rename = "double".into();
+    ide.ask("rename");
+    wait(&mut ide, |i| i.pending.is_none());
+    assert!(
+        ide.preview.iter().any(|e| e.2.contains("double(21)")),
+        "{}",
+        ide.status
+    );
+    ide.apply(false);
+    ide.plugin_command(0);
+    wait(&mut ide, |i| i.task.is_none());
+    assert!(ide.log.contains("42"), "{}", ide.log);
+    ide.plugin_command(1);
+    wait(&mut ide, |i| i.task.is_none());
+    assert!(ide.status.starts_with("Finished"), "{}", ide.log);
+    let test = dir.join("test_example.py");
+    fs::write(&test,"import unittest\nclass Example(unittest.TestCase):\n    def test_it(self): self.assertEqual(1, 1)\n").unwrap();
+    ide.open(test, 0);
+    ide.plugins.test = "test_example.Example.test_it".into();
+    for index in [2, 3, 4] {
+        ide.plugin_command(index);
+        wait(&mut ide, |i| i.task.is_none());
+        assert!(ide.log.contains("Ran 1 test"), "{}", ide.log);
+    }
+    ide.docs[ide.active].text.push_str("print(unknown_name)\n");
+    wait(&mut ide, |i| {
+        i.server
+            .as_ref()
+            .unwrap()
+            .diagnostics
+            .get(&i.docs[i.active].path)
+            .is_some_and(|v| v.iter().any(|(_, s)| s.contains("unknown_name")))
+    });
+}

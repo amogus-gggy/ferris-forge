@@ -36,6 +36,22 @@ cargo run --locked -- .
 
 To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. To build an optimized executable, run `cargo build --release --locked`. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
+## Plugins
+
+Build both Rust plugins and install them next to the debug executable.
+
+```sh
+cargo build --workspace --locked
+cargo run --locked --example install_plugins
+```
+
+Open the gear menu and choose **Plugins…**. **Enable** loads a library immediately. **Reload** picks up a replacement while the editor stays open. New libraries start disabled. Your choices live in `plugins/states.json` beside the executable. Only enable trusted libraries. Native plugins run with your account permissions even when project commands are restricted.
+
+- **Rainbow Brackets** colors matching brackets by nesting depth.
+- **Python** adds highlighting, an outline, script execution, syntax checks and unittest commands. Install `python-lsp-server[autopep8,pyflakes]` for completion, diagnostics, navigation, formatting and rename.
+
+See the [plugin guide and SDK example](slop_docs/plugins.md) in Russian for installation, local Python dependencies and the native ABI.
+
 ## First session
 
 1. **Explore in restricted mode.** Select a file in **Project**. Use **Find** for literal or regex search and preview replacements before applying them.

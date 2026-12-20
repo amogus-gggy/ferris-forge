@@ -152,8 +152,12 @@ impl Ide {
         strip(ui, 40., |ui| {
             ui.add_space(3.);
             ui.label(
-                RichText::new(["Project", "Cargo", "Find", "Structure", "Git"][side])
-                    .font(heading()),
+                RichText::new(if side == 1 {
+                    self.language().map_or("Cargo", |l| l.name.as_str())
+                } else {
+                    ["Project", "Cargo", "Find", "Structure", "Git"][side]
+                })
+                .font(heading()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -171,7 +175,15 @@ impl Ide {
                         self.files = scan(&self.root);
                     }
                 }
-                if side == 1 {
+                if side == 1 && self.language().is_some() {
+                    if tool(ui, Icon::Refresh, "Restart language server", false).clicked() {
+                        if self.trusted {
+                            self.analyze()
+                        } else {
+                            self.confirm = true
+                        }
+                    }
+                } else if side == 1 {
                     let btn = tool(ui, Icon::More, "Workspace actions", false);
                     popup(ui, &btn, |ui| {
                         if action(ui, "Toolchain", "") {
@@ -216,7 +228,64 @@ impl Ide {
                         }
                     }
                 }
-                1 => self.cargo_panel(ui),
+                1 => {
+                    if let Some(l) = self.language() {
+                        let info = l.clone();
+                        ui.add_space(6.);
+                        ui.label(RichText::new("Tasks").font(heading()));
+                        for (index, cmd) in info.commands.iter().enumerate() {
+                            if cmd.iter().any(|s| s == "{test}") {
+                                ui.add_space(8.);
+                                ui.add(
+                                    TextEdit::singleline(&mut self.plugins.test)
+                                        .hint_text("module.Class.test_name")
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                            if row(ui, 1, Icon::Run, &cmd[0], "", false, None)
+                                .on_hover_text(cmd[1..].join(" "))
+                                .clicked()
+                            {
+                                self.plugin_command(index)
+                            }
+                        }
+                        ui.add_space(12.);
+                        ui.weak(info.server.join(" "));
+                        if self.trusted && self.server.is_none() {
+                            ui.label("Server offline. Check installation and click Refresh.");
+                        }
+                        if let Some(d) = self.docs.get(self.active) {
+                            if let Some(issues) = self
+                                .server
+                                .as_ref()
+                                .and_then(|s| s.diagnostics.get(&d.path))
+                            {
+                                let mut jump = None;
+                                ui.add_space(12.);
+                                ui.label(
+                                    RichText::new(format!("Problems ({})", issues.len()))
+                                        .font(heading()),
+                                );
+                                for (line, msg) in issues {
+                                    if ui
+                                        .selectable_label(false, format!("{}   {}", line + 1, msg))
+                                        .clicked()
+                                    {
+                                        jump = Some((d.path.clone(), *line))
+                                    }
+                                }
+                                if let Some((p, line)) = jump {
+                                    self.open(p, line)
+                                }
+                            }
+                        }
+                        if !self.trusted && ui.button("Trust workspace…").clicked() {
+                            self.confirm = true;
+                        }
+                    } else {
+                        self.cargo_panel(ui)
+                    }
+                }
                 2 => self.search_panel(ui),
                 3 => self.structure(ui),
                 _ => {
@@ -230,16 +299,20 @@ impl Ide {
         };
         let mut jump = None;
         let mut count = 0;
+        let lang = self.language();
         for (line, text) in d.text.lines().enumerate() {
             let mut words = text.split_whitespace();
             if let Some(kind) = words.find(|s| {
+                if let Some(l) = lang {
+                    return l.symbols.iter().any(|k| k == *s);
+                }
                 matches!(
                     *s,
                     "fn" | "struct" | "trait" | "enum" | "impl" | "mod" | "type"
                 )
             }) {
                 let Some(word) = words.next() else { continue };
-                let name = word.split(['(', '<', ';', '{']).next().unwrap_or(word);
+                let name = word.split(['(', '<', ';', '{', ':']).next().unwrap_or(word);
                 if row(
                     ui,
                     0,

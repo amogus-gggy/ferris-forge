@@ -261,10 +261,17 @@ const RUNS: [(&str, &str); 4] = [
 ];
 
 impl Ide {
+    fn switch_project(&mut self, path: PathBuf) {
+        self.persist();
+        let mut next = Self::new(path);
+        next.plugins = std::mem::take(&mut self.plugins);
+        next.plugins.last_task = false;
+        next.plugins.test.clear();
+        *self = next;
+    }
     pub fn pick_folder(&mut self) {
         if let Some(p) = rfd::FileDialog::new().pick_folder() {
-            self.persist();
-            *self = Self::new(p)
+            self.switch_project(p)
         }
     }
     pub fn pick_file(&mut self) {
@@ -275,8 +282,7 @@ impl Ide {
             if p.starts_with(&self.root) {
                 self.open(p, 0)
             } else {
-                self.persist();
-                *self = Self::new(p)
+                self.switch_project(p)
             }
         }
     }
@@ -459,10 +465,14 @@ impl Ide {
                 window_buttons(ui, max);
             }
             ui.add_space(6.);
-            let settings = tool(ui, Icon::Settings, "Appearance", false);
+            let settings = tool(ui, Icon::Settings, "Settings and plugins", false);
             popup(ui, &settings, |ui| {
                 ui.spacing_mut().item_spacing.y = 9.;
                 ui.label(RichText::new("Appearance").font(heading()));
+                if action(ui, "Plugins…", "") {
+                    self.plugins.refresh();
+                    self.plugins.visible = true;
+                }
                 ui.checkbox(&mut self.light, "Light theme");
                 ui.label("Editor and terminal font size");
                 ui.add(
@@ -479,8 +489,30 @@ impl Ide {
                 ui.separator();
                 ui.add_space(4.);
             }
+            let actions = self
+                .language()
+                .map(|l| {
+                    l.commands
+                        .iter()
+                        .map(|cmd| cmd[0].clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let selected = self.plugins.choice.min(actions.len().saturating_sub(1));
+            let title = actions
+                .get(selected)
+                .map(String::as_str)
+                .unwrap_or(RUNS[self.run_choice].0);
             let options = tool(ui, Icon::More, "Run actions", false);
             popup(ui, &options, |ui| {
+                for (index, label) in actions.iter().enumerate() {
+                    if action(ui, label, "") {
+                        self.plugin_command(index)
+                    }
+                }
+                if !actions.is_empty() {
+                    ui.separator();
+                }
                 for (label, cmd) in RUNS {
                     if action(ui, label, "") {
                         self.exec(cmd)
@@ -494,11 +526,19 @@ impl Ide {
                 if tool(ui, Icon::Stop, "Stop    Ctrl+F2", false).clicked() {
                     t.stop()
                 }
-            } else if tool(ui, Icon::Run, RUNS[self.run_choice].0, false).clicked() {
-                self.exec(RUNS[self.run_choice].1)
+            } else if tool(ui, Icon::Run, title, false).clicked() {
+                if actions.is_empty() {
+                    self.exec(RUNS[self.run_choice].1)
+                } else {
+                    self.plugin_command(selected)
+                }
             }
             if medium && tool(ui, Icon::Build, "Build    Ctrl+F9", false).clicked() {
-                self.exec(RUNS[1].1)
+                if actions.len() > 1 {
+                    self.plugin_command(1)
+                } else {
+                    self.exec(RUNS[1].1)
+                }
             }
             let (r, select) = ui.allocate_exact_size(vec2(117., 28.), Sense::click());
             if select.hovered() {
@@ -513,7 +553,7 @@ impl Ide {
             text_at(
                 ui,
                 r.left_center() + vec2(26., 0.),
-                RUNS[self.run_choice].0,
+                title,
                 FontId::proportional(13.),
                 ui.visuals().text_color(),
                 78.,
@@ -524,7 +564,15 @@ impl Ide {
                 Icon::Down,
                 ink(ui),
             );
-            popup(ui, &select.on_hover_text("Select Cargo command"), |ui| {
+            popup(ui, &select.on_hover_text("Select command"), |ui| {
+                if !actions.is_empty() {
+                    for (i, label) in actions.iter().enumerate() {
+                        if action(ui, label, if i == selected { "Selected" } else { "" }) {
+                            self.plugins.choice = i
+                        }
+                    }
+                    return;
+                }
                 for (i, (label, _)) in RUNS.iter().enumerate() {
                     if action(
                         ui,
@@ -617,7 +665,11 @@ impl Ide {
                 let rr = ui.painter().text(
                     pos2(right, r.center().y),
                     Align2::RIGHT_CENTER,
-                    "rust-analyzer",
+                    if self.analyzer == "rust" {
+                        "rust-analyzer"
+                    } else {
+                        &self.analyzer
+                    },
                     font.clone(),
                     color,
                 );
@@ -774,7 +826,14 @@ impl Ide {
             .show(ctx, |ui| {
                 let compact = ctx.screen_rect().width() < 1020.;
                 let visible = self.cargo_open && (!compact || !self.tree);
-                if tool(ui, Icon::Package, "Cargo", visible).clicked() {
+                if tool(
+                    ui,
+                    Icon::Package,
+                    self.language().map_or("Cargo", |l| &l.name),
+                    visible,
+                )
+                .clicked()
+                {
                     self.cargo_open = !visible;
                     if compact && self.cargo_open {
                         self.tree = false

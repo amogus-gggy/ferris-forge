@@ -66,10 +66,24 @@ jobs:
 
       - name: Build desktop executable and test binaries
         run: |
-          cargo build --locked
+          cargo build --locked --workspace
+          cargo run --locked --example install_plugins
           cargo test --locked --no-run
 
-      - name: Run editor, terminal and cross-crate tests
+      - name: Install Python language tools for the plugin test
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python -m venv .venv
+            tools=Scripts
+          else
+            python3 -m venv .venv
+            tools=bin
+          fi
+          .venv/$tools/python -m pip install "python-lsp-server[autopep8,pyflakes]==1.15.0"
+          echo "$GITHUB_WORKSPACE/.venv/$tools" >> "$GITHUB_PATH"
+
+      - name: Run editor, terminal, plugin and cross-crate tests
         env:
           CARGO_NET_OFFLINE: "true"
         run: cargo test --locked -- --include-ignored --skip ui::render_test::render_workspace --test-threads=1

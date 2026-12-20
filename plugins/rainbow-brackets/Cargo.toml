@@ -1,0 +1,12 @@
+[package]
+name = "forge-rainbow-brackets"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+forge-plugin = { path = "../../plugin-sdk" }
+regex = "1"

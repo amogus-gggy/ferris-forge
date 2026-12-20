@@ -16,11 +16,14 @@ pub fn path(s: &str) -> Option<PathBuf> {
         .ok()
 }
 pub struct Server {
+    config: plugins::Info,
     child: Child,
     input: ChildStdin,
     pub rx: Receiver<Value>,
     id: u64,
     opened: HashMap<String, String>,
+    pub diagnostics: HashMap<PathBuf, Vec<(usize, String)>>,
+    pub synced: Instant,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -55,8 +58,16 @@ fn read(mut r: impl BufRead, tx: Sender<Value>) -> io::Result<()> {
     }
 }
 impl Server {
-    pub fn start(root: &Path) -> io::Result<Self> {
-        let mut child = command("rust-analyzer", root)
+    pub fn start(root: &Path, config: plugins::Info, dir: &Path) -> io::Result<Self> {
+        let mut cmd = command(&config.server[0], root);
+        for (key, relative) in &config.server_paths {
+            let path = dir.join(relative);
+            if path.is_dir() {
+                cmd.env(key, path);
+            }
+        }
+        let mut child = cmd
+            .args(&config.server[1..])
             .env("RA_NUM_THREADS", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -67,13 +78,21 @@ impl Server {
             let _ = read(BufReader::new(stdout), tx);
         });
         let mut server = Self {
+            config,
             input: child.stdin.take().unwrap(),
             child,
             rx,
             id: 0,
             opened: HashMap::new(),
+            diagnostics: HashMap::new(),
+            synced: Instant::now(),
         };
-        server.request("initialize",json!({"processId":std::process::id(),"rootUri":uri(root),"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":false}},"textDocument":{"hover":{"contentFormat":["plaintext"]}}},"initializationOptions":{"numThreads":1,"checkOnSave":false,"cargo":{"extraEnv":{"CARGO_BUILD_JOBS":"1"}}}}))?;
+        let options = if server.config.language == "rust" {
+            json!({"numThreads":1,"checkOnSave":false,"cargo":{"extraEnv":{"CARGO_BUILD_JOBS":"1"}}})
+        } else {
+            json!({})
+        };
+        server.request("initialize",json!({"processId":std::process::id(),"rootUri":uri(root),"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":false}},"textDocument":{"hover":{"contentFormat":["plaintext"]}}},"initializationOptions":options}))?;
         Ok(server)
     }
     fn send(&mut self, msg: Value) -> io::Result<()> {
@@ -90,6 +109,22 @@ impl Server {
         self.send(json!({"jsonrpc":"2.0","method":method,"params":params}))
     }
     pub fn handle(&mut self, m: &Value) -> io::Result<()> {
+        if m["method"] == "textDocument/publishDiagnostics" {
+            if let Some(p) = m["params"]["uri"].as_str().and_then(path) {
+                let issues = m["params"]["diagnostics"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|issue| {
+                        Some((
+                            issue["range"]["start"]["line"].as_u64()? as usize,
+                            issue["message"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect();
+                self.diagnostics.insert(p, issues);
+            }
+        }
         if m["id"] == 1 && m["result"].is_object() {
             self.notify("initialized", json!({}))?
         }
@@ -99,16 +134,27 @@ impl Server {
         Ok(())
     }
     pub fn sync(&mut self, docs: &[Doc]) -> io::Result<()> {
+        self.synced = Instant::now();
         for u in self.opened.keys().cloned().collect::<Vec<_>>() {
             if !docs.iter().any(|d| uri(&d.path) == u) {
                 self.notify("textDocument/didClose", json!({"textDocument":{"uri":u}}))?;
                 self.opened.remove(&u);
             }
         }
-        for d in docs
-            .iter()
-            .filter(|d| d.path.extension().is_some_and(|x| x == "rs"))
-        {
+        for d in docs {
+            if !d
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|x| {
+                    self.config
+                        .extensions
+                        .iter()
+                        .any(|e| e.eq_ignore_ascii_case(x))
+                })
+            {
+                continue;
+            }
             let u = uri(&d.path);
             if let Some(old) = self.opened.get(&u) {
                 if old == &d.text {
@@ -119,7 +165,7 @@ impl Server {
             } else {
                 self.notify(
                     "textDocument/didOpen",
-                    json!({"textDocument":{"uri":u,"languageId":"rust","version":0,"text":d.text}}),
+                    json!({"textDocument":{"uri":u,"languageId":self.config.language,"version":0,"text":d.text}}),
                 )?;
             }
             self.opened.insert(u, d.text.clone());

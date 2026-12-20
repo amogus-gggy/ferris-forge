@@ -12,7 +12,7 @@ impl eframe::App for Ide {
     }
 }
 impl Ide {
-    fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         if self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
             self.branch = read_branch(&self.root);
@@ -31,6 +31,16 @@ impl Ide {
             }
             self.persist();
         }
+        if let Some(s) = self.server.as_mut() {
+            if self.ready
+                && self.analyzer != "rust"
+                && s.synced.elapsed() >= Duration::from_millis(450)
+            {
+                if let Err(e) = s.sync(&self.docs) {
+                    self.status = e.to_string()
+                }
+            }
+        }
         while let Some(s) = &mut self.server {
             match s.rx.try_recv() {
                 Ok(m) => {
@@ -43,7 +53,10 @@ impl Ide {
                     self.response(m)
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.status = "Analyzer exited · restart from Cargo".into();
+                    self.status = format!(
+                        "{} server exited · check installation and restart",
+                        self.analyzer
+                    );
                     self.server = None;
                     self.ready = false;
                     break;
@@ -115,6 +128,7 @@ impl Ide {
         }
     }
     fn draw(&mut self, ctx: &Context) {
+        self.switch_language();
         self.poll();
         if let Some(t) = &mut self.terminal {
             t.poll();
@@ -188,7 +202,11 @@ impl Ide {
             self.tree = !self.tree
         }
         if hot(Modifiers::CTRL, Key::F9) {
-            self.exec("cargo build --message-format=json")
+            if self.language().is_some_and(|l| l.commands.len() > 1) {
+                self.plugin_command(1)
+            } else {
+                self.exec("cargo build --message-format=json")
+            }
         }
         if hot(Modifiers::SHIFT, Key::F10) && !self.last.is_empty() {
             self.launch(self.last.clone())
@@ -206,6 +224,17 @@ impl Ide {
         if self.confirm {
             self.trust_dialog(ctx);
             return;
+        }
+        self.plugins.window(ctx);
+        if std::mem::take(&mut self.plugins.language_changed) {
+            self.idle_server = None;
+            if self.plugins.last_task {
+                self.last.clear();
+                self.plugins.last_task = false;
+            }
+            if self.trusted && (self.language().is_some() || self.analyzer != self.service_name()) {
+                self.analyze()
+            }
         }
         if let Some((path, old, items)) = &self.completions {
             let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -773,7 +802,7 @@ impl Ide {
         let path = chrome::display_path(&self.root);
         let label = RichText::new(&path).monospace().color(chrome::muted(ui));
         ui.add(Label::new(label).truncate()).on_hover_text(path);
-        ui.label("Cargo, macros and build scripts can run code with your permissions.");
+        ui.label("Language servers, builds and scripts can run code with your permissions.");
         ui.label(
             "You can keep editing in restricted mode. Trust lasts until you close this project.",
         );
@@ -788,7 +817,9 @@ impl Ide {
                     self.analyze();
                     let was_visible = self.bottom;
                     let shell = was_visible && self.terminal_view;
-                    self.exec("cargo metadata --no-deps --format-version 1");
+                    if self.root.join("Cargo.toml").is_file() {
+                        self.exec("cargo metadata --no-deps --format-version 1");
+                    }
                     self.bottom = was_visible;
                     if shell {
                         self.toggle_terminal()

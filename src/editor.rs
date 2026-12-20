@@ -7,7 +7,20 @@ fn line_height(size: f32) -> f32 {
     (size * 1.52).round()
 }
 
-fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Galley> {
+fn highlight(
+    ui: &Ui,
+    s: &str,
+    size: f32,
+    extension: &str,
+    plugins: &mut plugins::Plugins,
+) -> std::sync::Arc<Galley> {
+    let dark = ui.visuals().dark_mode;
+    let scale = ui.ctx().pixels_per_point();
+    if let Some((ext, zoom, theme, ppp, g)) = &plugins.cache {
+        if ext == extension && *zoom == size && *theme == dark && *ppp == scale && g.job.text == s {
+            return g.clone();
+        }
+    }
     static RUST: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
         r##"//[^\n]*|(?s:/\*.*?\*/)|#!?\[[^\n\]]*\]|r#"[^"]*"#|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|\b[0-9][\w.]*|\b[A-Za-z_]\w*!?"##
@@ -32,7 +45,23 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
     let function = tone(ui, 0x56a8f5, 0x1459ae);
     let attr = tone(ui, 0xc4a16a, 0x88631c);
     let symbol = tone(ui, 0xbd9ddb, 0x7f42a1);
-    let mut append = |text: &str, color| {
+    let colors = [
+        normal,
+        keyword,
+        string,
+        number,
+        comment,
+        function,
+        attr,
+        symbol,
+        tone(ui, 0xffca73, 0xa35b00),
+        tone(ui, 0xc792ea, 0x803da0),
+        tone(ui, 0x66d9cf, 0x007e72),
+        tone(ui, 0xff8585, 0xb13548),
+        tone(ui, 0x82baff, 0x2164bb),
+        tone(ui, 0xb2d982, 0x557500),
+    ];
+    let mut write = |text: &str, color| {
         job.append(
             text,
             0.,
@@ -42,7 +71,29 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
             },
         )
     };
-    let mut start = 0;
+    let spans = plugins.spans(extension, s);
+    let mut it = spans.iter().copied().peekable();
+    let mut pos = 0;
+    let mut append = |end: usize, color| {
+        while let Some(&(a, b, c)) = it.peek() {
+            if a >= end {
+                break;
+            }
+            it.next();
+            if a < pos || b > end {
+                continue;
+            }
+            if pos < a {
+                write(&s[pos..a], color)
+            }
+            write(&s[a..b], colors[c as usize]);
+            pos = b;
+        }
+        if pos < end {
+            write(&s[pos..end], color);
+            pos = end
+        }
+    };
     let tokens = match extension {
         "rs" => Some(&*RUST),
         "toml" | "lock" => Some(&*TOML),
@@ -133,13 +184,17 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
             if color == normal {
                 continue;
             }
-            append(&s[start..m.start()], normal);
-            append(word, color);
-            start = m.end();
+            append(m.start(), normal);
+            append(m.end(), color);
         }
     }
-    append(&s[start..], normal);
-    ui.fonts(|f| f.layout_job(job))
+    append(s.len(), normal);
+    if s.is_empty() {
+        write("", normal)
+    }
+    let g = ui.fonts(|f| f.layout_job(job));
+    plugins.cache = Some((extension.to_owned(), size, dark, scale, g.clone()));
+    g
 }
 
 impl Ide {
@@ -387,7 +442,7 @@ impl Ide {
                 .interactive(!d.readonly)
                 .desired_width(ui.available_width())
                 .desired_rows((rect.height() / height).floor() as usize)
-                .layouter(&mut |ui, s, _| highlight(ui, s, size, extension))
+                .layouter(&mut |ui, s, _| highlight(ui, s, size, extension, &mut self.plugins))
                 .show(ui);
             if self.focus_edit {
                 out.response.request_focus();

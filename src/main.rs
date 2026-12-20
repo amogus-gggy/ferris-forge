@@ -5,6 +5,7 @@ mod explorer;
 mod files;
 mod icons;
 mod lsp;
+mod plugins;
 mod run;
 mod terminal;
 mod ui;
@@ -39,7 +40,11 @@ fn main() -> eframe::Result<()> {
         },
         Box::new(move |cc| {
             chrome::install_fonts(&cc.egui_ctx);
-            Ok(Box::new(Ide::new(path)))
+            let mut ide = Ide::new(path);
+            if let Ok(exe) = std::env::current_exe() {
+                ide.plugins = plugins::Plugins::start(exe.with_file_name("plugins"));
+            }
+            Ok(Box::new(ide))
         }),
     )
 }
@@ -56,6 +61,9 @@ fn command(tool: &str, root: &Path) -> Command {
 type Change = (PathBuf, String, String);
 type Location = (PathBuf, usize, String);
 struct Ide {
+    plugins: plugins::Plugins,
+    analyzer: String,
+    idle_server: Option<(String, lsp::Server)>,
     root: PathBuf,
     files: Vec<PathBuf>,
     docs: Vec<Doc>,
@@ -142,6 +150,9 @@ impl Ide {
             .unwrap_or_default();
         let mut app = Self {
             files: scan(&root),
+            plugins: Default::default(),
+            analyzer: String::new(),
+            idle_server: None,
             branch: read_branch(&root),
             run_choice: saved["command"].as_u64().unwrap_or(0).min(3) as usize,
             forward: vec![],
@@ -313,6 +324,10 @@ impl Ide {
         true
     }
     fn launch(&mut self, args: Vec<String>) {
+        let repeat = self.last == args && self.plugins.last_task;
+        self.start_task(args, repeat)
+    }
+    fn start_task(&mut self, args: Vec<String>, plugin: bool) {
         if !self.trusted {
             self.confirm = true;
             return;
@@ -321,13 +336,14 @@ impl Ide {
             self.status = "Stop the running task first".into();
             return;
         }
-        if args[0] == "cargo"
-            && args.get(1).is_some_and(|s| {
-                matches!(
-                    s.as_str(),
-                    "build" | "check" | "clippy" | "test" | "run" | "doc"
-                )
-            })
+        if (plugin
+            || args[0] == "cargo"
+                && args.get(1).is_some_and(|s| {
+                    matches!(
+                        s.as_str(),
+                        "build" | "check" | "clippy" | "test" | "run" | "doc"
+                    )
+                }))
             && !self.save_all()
         {
             return;
@@ -336,6 +352,7 @@ impl Ide {
         self.bottom = true;
         self.log.clear();
         self.hits.clear();
+        self.plugins.last_task = plugin;
         self.last = args;
         match run::Task::start(&self.root, &self.last) {
             Ok(t) => {
@@ -348,13 +365,68 @@ impl Ide {
     fn exec(&mut self, s: &str) {
         self.launch(s.split_whitespace().map(String::from).collect())
     }
+    fn service_name(&self) -> &str {
+        if let Some(info) = self.language() {
+            return &info.language;
+        }
+        if self
+            .docs
+            .get(self.active)
+            .is_some_and(|d| d.path.extension().is_some_and(|e| e == "rs"))
+            || self
+                .docs
+                .get(self.active)
+                .is_some_and(|d| d.path.ends_with("Cargo.toml"))
+        {
+            "rust"
+        } else {
+            ""
+        }
+    }
+    // Keep one initialized server warm when switching between languages.
+    fn switch_language(&mut self) {
+        if !self.trusted || self.service_name() == self.analyzer {
+            return;
+        }
+        let reuse = self
+            .idle_server
+            .take()
+            .filter(|(name, _)| name == self.service_name());
+        if self.ready {
+            self.idle_server = self.server.take().map(|s| (self.analyzer.clone(), s));
+        }
+        if let Some((name, server)) = reuse {
+            self.analyzer = name;
+            self.server = Some(server);
+            self.ready = true;
+            self.pending = None;
+            self.completions = None;
+        } else {
+            self.analyze()
+        }
+    }
     fn analyze(&mut self) {
         if !self.trusted {
             return;
         }
         self.ready = false;
         self.pending = None;
-        match lsp::Server::start(&self.root) {
+        self.server = None;
+        self.completions = None;
+        self.analyzer = self.service_name().to_owned();
+        if self.analyzer.is_empty() {
+            return;
+        }
+        let config = self.language().cloned().unwrap_or_else(|| plugins::Info {
+            language: "rust".into(),
+            extensions: vec!["rs".into()],
+            server: vec!["rust-analyzer".into()],
+            ..Default::default()
+        });
+        if config.server.is_empty() {
+            return;
+        }
+        match lsp::Server::start(&self.root, config, &self.plugins.dir) {
             Ok(s) => self.server = Some(s),
             Err(e) => self.status = e.to_string(),
         }
@@ -362,6 +434,16 @@ impl Ide {
     fn ask(&mut self, method: &str) {
         if !self.trusted {
             self.confirm = true;
+            return;
+        }
+        self.switch_language();
+        if self.language().is_none()
+            && !self
+                .docs
+                .get(self.active)
+                .is_some_and(|d| d.path.extension().is_some_and(|x| x == "rs"))
+        {
+            self.status = "No language service for this file".into();
             return;
         }
         if !self.ready {
@@ -433,11 +515,37 @@ impl Ide {
                 return;
             }
             if method == "completion" {
-                let items = r["items"]
+                let mut items = r["items"]
                     .as_array()
                     .or_else(|| r.as_array())
                     .cloned()
                     .unwrap_or_default();
+                // Some servers return a plain insertText without a TextEdit.
+                let pos = &params["position"];
+                if let Some(end) = offset(&d.text, pos) {
+                    let prefix = d.text[..end]
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .map(char::len_utf16)
+                        .sum::<usize>();
+                    let mut start = pos.clone();
+                    start["character"] = json!(pos["character"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_sub(prefix as u64));
+                    for item in &mut items {
+                        if item["textEdit"].is_null() && item["insertTextFormat"] != 2 {
+                            if let Some(insert) = item["insertText"]
+                                .as_str()
+                                .or_else(|| item["label"].as_str())
+                            {
+                                item["textEdit"] =
+                                    json!({"range":{"start":start,"end":pos},"newText":insert})
+                            }
+                        }
+                    }
+                }
                 self.completions = Some((d.path.clone(), d.text.clone(), items));
             } else if let Some(new) = edited(&d.text, r) {
                 self.preview = vec![(d.path.clone(), d.text.clone(), new)];

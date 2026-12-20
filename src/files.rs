@@ -12,7 +12,7 @@ pub fn scan(root: &Path) -> Vec<PathBuf> {
             if p.is_symlink()
                 || matches!(
                     e.file_name().to_str(),
-                    Some(".git" | "target" | "node_modules" | ".idea")
+                    Some(".git" | ".venv" | "__pycache__" | "target" | "node_modules" | ".idea")
                 )
             {
                 continue;
