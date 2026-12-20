@@ -4,10 +4,27 @@ use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 fn library(name: &str) -> String {
     format!("{DLL_PREFIX}forge_{name}{DLL_SUFFIX}")
 }
+// Cargo places tests under either deps/ or build/<package>/<hash>/out/.
+fn profile_dir(exe: &Path) -> &Path {
+    exe.ancestors()
+        .find(|p| p.ends_with("deps") || p.ends_with("build"))
+        .and_then(Path::parent)
+        .expect("expected a Cargo test executable")
+}
+#[test]
+fn plugin_source_supports_both_cargo_layouts() {
+    for path in [
+        "target/debug/deps/forge-test",
+        "target/debug/build/ferris-forge/abc/out/forge-test",
+    ] {
+        assert_eq!(profile_dir(Path::new(path)), Path::new("target/debug"));
+    }
+}
+
 pub(super) fn install(dir: &Path, name: &str) -> String {
     let file = library(name);
     let exe = std::env::current_exe().unwrap();
-    let source = exe.parent().unwrap().parent().unwrap().join(&file);
+    let source = profile_dir(&exe).join(&file);
     fs::copy(source, dir.join(&file)).expect("run cargo build --workspace first");
     file
 }
