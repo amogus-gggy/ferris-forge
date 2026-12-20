@@ -153,7 +153,13 @@ impl Ide {
             ui.add_space(3.);
             ui.label(
                 RichText::new(if side == 1 {
-                    self.language().map_or("Cargo", |l| l.name.as_str())
+                    self.tools().map_or("Tasks", |l| {
+                        if l.workspace == "cargo" {
+                            "Cargo"
+                        } else {
+                            &l.name
+                        }
+                    })
                 } else {
                     ["Project", "Cargo", "Find", "Structure", "Git"][side]
                 })
@@ -175,7 +181,7 @@ impl Ide {
                         self.files = scan(&self.root);
                     }
                 }
-                if side == 1 && self.language().is_some() {
+                if side == 1 && self.language().is_some_and(|l| l.workspace != "cargo") {
                     if tool(ui, Icon::Refresh, "Restart language server", false).clicked() {
                         if self.trusted {
                             self.analyze()
@@ -183,7 +189,7 @@ impl Ide {
                             self.confirm = true
                         }
                     }
-                } else if side == 1 {
+                } else if side == 1 && self.cargo().is_some() {
                     let btn = tool(ui, Icon::More, "Workspace actions", false);
                     popup(ui, &btn, |ui| {
                         if action(ui, "Toolchain", "") {
@@ -229,7 +235,7 @@ impl Ide {
                     }
                 }
                 1 => {
-                    if let Some(l) = self.language() {
+                    if let Some(l) = self.language().filter(|l| l.workspace != "cargo") {
                         let info = l.clone();
                         ui.add_space(6.);
                         ui.label(RichText::new("Tasks").font(heading()));
@@ -254,36 +260,18 @@ impl Ide {
                         if self.trusted && self.server.is_none() {
                             ui.label("Server offline. Check installation and click Refresh.");
                         }
-                        if let Some(d) = self.docs.get(self.active) {
-                            if let Some(issues) = self
-                                .server
-                                .as_ref()
-                                .and_then(|s| s.diagnostics.get(&d.path))
-                            {
-                                let mut jump = None;
-                                ui.add_space(12.);
-                                ui.label(
-                                    RichText::new(format!("Problems ({})", issues.len()))
-                                        .font(heading()),
-                                );
-                                for (line, msg) in issues {
-                                    if ui
-                                        .selectable_label(false, format!("{}   {}", line + 1, msg))
-                                        .clicked()
-                                    {
-                                        jump = Some((d.path.clone(), *line))
-                                    }
-                                }
-                                if let Some((p, line)) = jump {
-                                    self.open(p, line)
-                                }
-                            }
-                        }
+                        self.problems(ui);
                         if !self.trusted && ui.button("Trust workspace…").clicked() {
                             self.confirm = true;
                         }
+                    } else if self.cargo().is_some() {
+                        self.cargo_panel(ui);
+                        self.problems(ui);
                     } else {
-                        self.cargo_panel(ui)
+                        ui.label("Enable a language plugin to see project tasks.");
+                        if ui.button("Plugins…").clicked() {
+                            self.show_plugins()
+                        }
                     }
                 }
                 2 => self.search_panel(ui),
@@ -292,6 +280,30 @@ impl Ide {
                     self.git_menu(ui);
                 }
             });
+    }
+    fn problems(&mut self, ui: &mut Ui) {
+        if let Some(d) = self.docs.get(self.active) {
+            if let Some(issues) = self
+                .server
+                .as_ref()
+                .and_then(|s| s.diagnostics.get(&d.path))
+            {
+                let mut jump = None;
+                ui.add_space(12.);
+                ui.label(RichText::new(format!("Problems ({})", issues.len())).font(heading()));
+                for (line, msg) in issues {
+                    if ui
+                        .selectable_label(false, format!("{}   {}", line + 1, msg))
+                        .clicked()
+                    {
+                        jump = Some((d.path.clone(), *line))
+                    }
+                }
+                if let Some((p, line)) = jump {
+                    self.open(p, line)
+                }
+            }
+        }
     }
     fn structure(&mut self, ui: &mut Ui) {
         let Some(d) = self.docs.get(self.active) else {
@@ -306,10 +318,7 @@ impl Ide {
                 if let Some(l) = lang {
                     return l.symbols.iter().any(|k| k == *s);
                 }
-                matches!(
-                    *s,
-                    "fn" | "struct" | "trait" | "enum" | "impl" | "mod" | "type"
-                )
+                false
             }) {
                 let Some(word) = words.next() else { continue };
                 let name = word.split(['(', '<', ';', '{', ':']).next().unwrap_or(word);
@@ -355,8 +364,27 @@ impl Ide {
                 self.focus_find = false
             }
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.case, "Match case");
-                ui.checkbox(&mut self.regex, "Regex");
+                if ui.checkbox(&mut self.case, "Match case").changed()
+                    | ui.checkbox(&mut self.regex, "Regex").changed()
+                    || query.changed()
+                {
+                    self.matches.hidden = false;
+                }
+            });
+            if !self.search.is_empty() {
+                ui.label(self.match_counter());
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Previous").on_hover_text("Shift+F3").clicked() {
+                    self.next_match(true, false)
+                }
+                if ui.button("Next").on_hover_text("F3").clicked() {
+                    self.next_match(false, false)
+                }
+                if ui.button("Clear").clicked() {
+                    self.search.clear();
+                    self.hits.clear()
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Find in file").clicked()
@@ -473,15 +501,17 @@ impl Ide {
                 "",
                 true,
             ) {
-                for (icon, label, cmd) in [
-                    (Icon::Check, "check", "cargo check --message-format=json"),
-                    (Icon::Build, "build", "cargo build --message-format=json"),
-                    (Icon::Run, "run", "cargo run"),
-                    (Icon::Test, "test", "cargo test --workspace"),
-                    (Icon::File, "doc", "cargo doc --no-deps"),
-                    (Icon::Config, "fmt", "cargo fmt --all -- --check"),
-                    (Icon::Check, "clippy", "cargo clippy --message-format=json"),
-                ] {
+                let tasks = self.cargo().unwrap().commands.clone();
+                for (index, cmd) in tasks.iter().enumerate() {
+                    let label = cmd[0].trim_start_matches("cargo ");
+                    let icon = match label {
+                        "run" => Icon::Run,
+                        "build" => Icon::Build,
+                        "test" => Icon::Test,
+                        "doc" => Icon::File,
+                        "fmt" => Icon::Config,
+                        _ => Icon::Check,
+                    };
                     if row(
                         ui,
                         2,
@@ -491,10 +521,10 @@ impl Ide {
                         false,
                         None,
                     )
-                    .on_hover_text(format!("Double-click to execute {cmd}"))
+                    .on_hover_text(cmd[1..].join(" "))
                     .double_clicked()
                     {
-                        self.exec(cmd)
+                        self.plugin_command(index)
                     }
                 }
             }

@@ -17,7 +17,8 @@ impl Ide {
             self.tick = Instant::now();
             self.branch = read_branch(&self.root);
             for d in &mut self.docs {
-                if let Ok(fresh) = Doc::load(&d.path) {
+                if let Ok(mut fresh) = Doc::load(&d.path) {
+                    fresh.readonly |= !d.path.starts_with(&self.root);
                     if d.raw != fresh.raw {
                         if d.dirty() {
                             d.conflict = true
@@ -32,10 +33,7 @@ impl Ide {
             self.persist();
         }
         if let Some(s) = self.server.as_mut() {
-            if self.ready
-                && self.analyzer != "rust"
-                && s.synced.elapsed() >= Duration::from_millis(450)
-            {
+            if self.ready && s.synced.elapsed() >= Duration::from_millis(450) {
                 if let Err(e) = s.sync(&self.docs) {
                     self.status = e.to_string()
                 }
@@ -86,6 +84,7 @@ impl Ide {
                                                 .unwrap_or(1)
                                                 .saturating_sub(1)
                                                 as usize,
+                                            0,
                                             v["message"]["message"].as_str().unwrap_or("").into(),
                                         ))
                                     }
@@ -175,8 +174,18 @@ impl Ide {
         if hot(Modifiers::CTRL, Key::S) {
             self.save_all();
         }
-        if hot(Modifiers::CTRL, Key::B) {
+        if hot(Modifiers::CTRL | Modifiers::ALT, Key::B) {
+            self.ask("implementation")
+        } else if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::B) {
+            self.ask("typeDefinition")
+        } else if hot(Modifiers::CTRL, Key::B) {
             self.ask("definition")
+        }
+        if hot(Modifiers::ALT, Key::Enter) {
+            self.ask("codeAction")
+        }
+        if hot(Modifiers::CTRL | Modifiers::ALT, Key::H) {
+            self.ask("callers")
         }
         if hot(Modifiers::CTRL, Key::Space) {
             self.ask("completion")
@@ -193,7 +202,33 @@ impl Ide {
         if hot(Modifiers::ALT, Key::F7) {
             self.ask("references")
         }
+        if self.side == 2 && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.matches.hidden = true;
+            self.focus_edit = true;
+        }
+        if hot(Modifiers::SHIFT, Key::F3) {
+            self.next_match(true, false)
+        } else if hot(Modifiers::NONE, Key::F3) {
+            self.next_match(false, false)
+        }
+        if hot(Modifiers::CTRL, Key::F12) {
+            self.nav.prompt("Structure")
+        }
+        if hot(Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT, Key::N) {
+            self.nav.prompt("Symbol")
+        } else if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::N) {
+            self.nav.prompt("File")
+        } else if hot(Modifiers::CTRL | Modifiers::ALT, Key::N) {
+            self.nav.prompt("Symbol")
+        }
+        if hot(Modifiers::CTRL, Key::G) {
+            self.nav.prompt("Line")
+        }
+        if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::I) {
+            self.ask("peek")
+        }
         if hot(Modifiers::CTRL, Key::F) {
+            self.matches.hidden = false;
             self.tree = true;
             self.side = 2;
             self.focus_find = true
@@ -202,10 +237,10 @@ impl Ide {
             self.tree = !self.tree
         }
         if hot(Modifiers::CTRL, Key::F9) {
-            if self.language().is_some_and(|l| l.commands.len() > 1) {
+            if self.tools().is_some_and(|l| l.commands.len() > 1) {
                 self.plugin_command(1)
             } else {
-                self.exec("cargo build --message-format=json")
+                self.show_plugins()
             }
         }
         if hot(Modifiers::SHIFT, Key::F10) && !self.last.is_empty() {
@@ -225,12 +260,23 @@ impl Ide {
             self.trust_dialog(ctx);
             return;
         }
+        self.navigation_window(ctx);
         self.plugins.window(ctx);
         if std::mem::take(&mut self.plugins.language_changed) {
             self.idle_server = None;
-            if self.plugins.last_task {
+            if self.plugins.last_task
+                || self.cargo().is_none() && self.last.first().is_some_and(|s| s == "cargo")
+            {
                 self.last.clear();
                 self.plugins.last_task = false;
+            }
+            if self.trusted
+                && self.cargo().is_some()
+                && self.metadata.is_null()
+                && self.task.is_none()
+                && self.root.join("Cargo.toml").is_file()
+            {
+                self.exec("cargo metadata --no-deps --format-version 1");
             }
             if self.trusted && (self.language().is_some() || self.analyzer != self.service_name()) {
                 self.analyze()
@@ -360,7 +406,14 @@ impl Ide {
         }
         let d = &mut self.docs[self.active];
         if d.readonly {
-            ui.colored_label(ORANGE, "Read only · binary or invalid UTF-8");
+            ui.colored_label(
+                ORANGE,
+                if d.path.starts_with(&self.root) {
+                    "Read only · binary or invalid UTF-8"
+                } else {
+                    "Dependency source · read only"
+                },
+            );
         }
         if d.conflict {
             ui.colored_label(ORANGE, "Disk changed · save blocked");
@@ -550,6 +603,95 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         ide.apply(true);
         assert!(ide.docs.iter().all(|d| !d.dirty()));
     }
+    #[test]
+    fn ctrl_click_uses_pointer_position_and_respects_trust() {
+        let (_dir, mut ide) = setup();
+        let ctx = Context::default();
+        chrome::install_fonts(&ctx);
+        let frame = |ide: &mut Ide, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(940., 540.))),
+                    modifiers: Modifiers::CTRL,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| ide.code_view(ui));
+                },
+            )
+        };
+        let output = frame(&mut ide, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().contains("math::triple") => {
+                    Some(t.pos + vec2(t.galley.rows[0].x_offset(28), 9.))
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut ide,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::CTRL,
+                    },
+                ],
+            );
+        }
+        assert!(ide.confirm && ide.server.is_none());
+        assert_eq!(ide.docs[ide.active].cursor, 28);
+    }
+    #[test]
+    fn find_marks_unicode_and_navigates_each_match() {
+        let (_dir, mut ide) = setup();
+        let d = &mut ide.docs[ide.active];
+        d.text = "🦀 test Test\ntest".into();
+        d.jump = None;
+        ide.search = "test".into();
+        ide.find(false, false);
+        assert_eq!(ide.docs[ide.active].jump, Some(2));
+        assert_eq!(ide.match_counter(), "1 / 3");
+        let ctx = Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| ide.code_view(ui));
+        });
+        let g = &ide.plugins.cache.as_ref().unwrap().4;
+        let marks = ide
+            .matches
+            .paint(&g.rows, 0, Pos2::ZERO, Rect::EVERYTHING, 2);
+        assert_eq!(marks.len(), 3);
+        let Shape::Rect(a) = &marks[0] else { panic!() };
+        let Shape::Rect(b) = &marks[1] else { panic!() };
+        assert_ne!(a.fill, b.fill);
+        ide.next_match(false, false);
+        assert_eq!(ide.docs[ide.active].jump, Some(7));
+        ide.next_match(true, false);
+        ide.next_match(true, false);
+        assert_eq!(ide.docs[ide.active].jump, Some(12));
+        ide.find(true, false);
+        assert_eq!(
+            ide.hits
+                .iter()
+                .filter(|h| h.0 == ide.docs[ide.active].path)
+                .map(|h| h.2)
+                .collect::<Vec<_>>(),
+            [3, 8, 0]
+        );
+        ide.case = true;
+        ide.regex = true;
+        ide.search = "t.st".into();
+        assert_eq!(ide.match_counter(), "2 / 2");
+        ide.search = "[".into();
+        assert!(ide.match_counter().contains("error"));
+    }
     fn wait(ide: &mut Ide, done: impl Fn(&Ide) -> bool) {
         let start = Instant::now();
         while !done(ide) {
@@ -562,6 +704,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
     #[ignore = "uses installed rust-analyzer and Cargo"]
     fn cross_crate() {
         let (_dir, mut ide) = setup();
+        let _plugins = plugins::test_rust(&mut ide);
         ide.trusted = true;
         ide.analyze();
         wait(&mut ide, |i| i.ready);
@@ -581,6 +724,58 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
             );
             std::thread::sleep(Duration::from_millis(300))
         }
+        assert_eq!(
+            ide.docs[ide.active].cursor, 7,
+            "definition must land on the function name"
+        );
+        ide.navigate(false);
+        assert!(ide.docs[ide.active].path.ends_with("app/src/lib.rs"));
+        ide.ask("peek");
+        wait(&mut ide, |i| i.pending.is_none());
+        assert!(ide
+            .nav
+            .preview_text()
+            .is_some_and(|s| s.contains("fn triple")));
+        assert!(ide.docs[ide.active].path.ends_with("app/src/lib.rs"));
+        ide.navigate(true);
+        ide.ask("references");
+        wait(&mut ide, |i| i.pending.is_none());
+        assert!(ide
+            .hits
+            .iter()
+            .any(|h| h.0.ends_with("app/src/lib.rs") && h.2 > 0));
+        ide.ask("callers");
+        wait(&mut ide, |i| i.pending.is_none());
+        assert!(
+            ide.hits
+                .iter()
+                .any(|h| h.0.ends_with("app/src/lib.rs") && h.2 == 7),
+            "{} {:?}",
+            ide.status,
+            ide.hits
+        );
+        ide.nav.query = "triple".into();
+        ide.ask("workspace/symbol");
+        wait(&mut ide, |i| i.pending.is_none());
+        assert!(
+            ide.hits.iter().any(|h| h.0.ends_with("math/src/lib.rs")),
+            "{} {:?}",
+            ide.status,
+            ide.hits
+        );
+        ide.docs[ide.active].cursor = ide.docs[ide.active].text.find('*').unwrap();
+        ide.ask("codeAction");
+        wait(&mut ide, |i| i.pending.is_none());
+        assert!(!ide.nav.actions.is_empty(), "{}", ide.status);
+        let first = ide.nav.actions.remove(0);
+        ide.preview_edit(&first["edit"]);
+        assert!(
+            !ide.preview.is_empty(),
+            "{} {:?}",
+            ide.status,
+            first["title"]
+        );
+        ide.preview.clear();
         ide.docs[ide.active].cursor = 9;
         ide.rename = "three_times".into();
         ide.ask("rename");
@@ -742,18 +937,21 @@ impl Ide {
                                     );
                                 }
                                 let mut go = None;
-                                for (p, line, label) in &self.hits {
+                                for (p, line, col, label) in &self.hits {
                                     ui.horizontal(|ui| {
                                         let path =
                                             p.strip_prefix(&self.root).unwrap_or(p).display();
-                                        if ui.link(format!("{}:{}", path, line + 1)).clicked() {
-                                            go = Some((p.clone(), *line))
+                                        if ui
+                                            .link(format!("{}:{}:{}", path, line + 1, col + 1))
+                                            .clicked()
+                                        {
+                                            go = Some((p.clone(), *line, *col))
                                         }
                                         ui.monospace(label);
                                     });
                                 }
-                                if let Some((p, line)) = go {
-                                    self.open(p, line)
+                                if let Some((p, line, col)) = go {
+                                    self.go_to(p, line, col)
                                 }
                                 ui.monospace(&self.log);
                             });
@@ -817,7 +1015,7 @@ impl Ide {
                     self.analyze();
                     let was_visible = self.bottom;
                     let shell = was_visible && self.terminal_view;
-                    if self.root.join("Cargo.toml").is_file() {
+                    if self.cargo().is_some() && self.root.join("Cargo.toml").is_file() {
                         self.exec("cargo metadata --no-deps --format-version 1");
                     }
                     self.bottom = was_visible;

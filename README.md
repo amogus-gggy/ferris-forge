@@ -31,14 +31,16 @@ Clone the repository and open it in Ferris Forge.
 git clone https://github.com/amogus-gggy/ferris-forge.git
 cd ferris-forge
 rustup component add rust-analyzer rust-src rustfmt clippy
+cargo build --locked --workspace
+cargo run --locked --example install_plugins -- --enable-rust
 cargo run --locked -- .
 ```
 
-To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. To build an optimized executable, run `cargo build --release --locked`. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
+To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. For an optimized build, add `--release` before `--locked` to each Cargo command above. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
 ## Plugins
 
-Build both Rust plugins and install them next to the debug executable.
+The quick start installs the three bundled libraries. `--enable-rust` enables Rust on first install and preserves previous choices. To update the libraries while Ferris Forge is running, use the commands below, then click **Reload** for the changed plugin.
 
 ```sh
 cargo build --workspace --locked
@@ -47,6 +49,7 @@ cargo run --locked --example install_plugins
 
 Open the gear menu and choose **Plugins…**. **Enable** loads a library immediately. **Reload** picks up a replacement while the editor stays open. New libraries start disabled. Your choices live in `plugins/states.json` beside the executable. Only enable trusted libraries. Native plugins run with your account permissions even when project commands are restricted.
 
+- **Rust** provides syntax highlighting, Cargo tasks and rust-analyzer integration. Disabling it detaches Rust tools without closing files.
 - **Rainbow Brackets** colors matching brackets by nesting depth.
 - **Python** adds highlighting, an outline, script execution, syntax checks and unittest commands. Install `python-lsp-server[autopep8,pyflakes]` for completion, diagnostics, navigation, formatting and rename.
 
@@ -69,7 +72,12 @@ Build, check, run, test, Clippy and documentation commands save edited buffers f
 | Ctrl+O / Ctrl+Shift+O | Open a file / folder |
 | Ctrl+S | Save all buffers |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+F | Find and replace in a file or project |
+| Ctrl+F / F3 / Shift+F3 | Find and replace / next match / previous match |
+| Ctrl+Shift+N / Ctrl+Alt+N | Find a file / workspace symbol |
+| Ctrl+F12 / Ctrl+G | Filter file structure / jump to line or line:column |
+| Ctrl+Click / Ctrl+Shift+I | Open definition / peek at source |
+| Ctrl+Alt+B / Ctrl+Shift+B | Implementations / type definition |
+| Ctrl+Alt+H / Alt+Enter | Callers / preview a quick fix or refactoring |
 | Ctrl+B / Alt+F7 | Go to definition / find references |
 | Ctrl+Alt+Left / Right | Navigate back / forward |
 | Ctrl+Space / Ctrl+Q / Ctrl+P | Complete / show documentation / show parameters |

@@ -5,8 +5,10 @@ mod explorer;
 mod files;
 mod icons;
 mod lsp;
+mod navigation;
 mod plugins;
 mod run;
+mod search;
 mod terminal;
 mod ui;
 use eframe::egui::*;
@@ -59,7 +61,7 @@ fn command(tool: &str, root: &Path) -> Command {
     c
 }
 type Change = (PathBuf, String, String);
-type Location = (PathBuf, usize, String);
+type Location = (PathBuf, usize, usize, String);
 struct Ide {
     plugins: plugins::Plugins,
     analyzer: String,
@@ -86,6 +88,8 @@ struct Ide {
     target: usize,
     test: String,
     extra: String,
+    matches: search::Matches,
+    nav: navigation::Navigation,
     search: String,
     replace: String,
     hits: Vec<Location>,
@@ -154,7 +158,7 @@ impl Ide {
             analyzer: String::new(),
             idle_server: None,
             branch: read_branch(&root),
-            run_choice: saved["command"].as_u64().unwrap_or(0).min(3) as usize,
+            run_choice: saved["command"].as_u64().unwrap_or(0).min(6) as usize,
             forward: vec![],
             root,
             docs: vec![],
@@ -174,6 +178,8 @@ impl Ide {
             target: 0,
             test: String::new(),
             extra: String::new(),
+            matches: Default::default(),
+            nav: Default::default(),
             search: String::new(),
             replace: String::new(),
             hits: vec![],
@@ -227,6 +233,7 @@ impl Ide {
         let tabs = self
             .docs
             .iter()
+            .filter(|d| d.path.starts_with(&self.root))
             .map(|d| {
                 json!({
                     "path":d.path,
@@ -273,7 +280,9 @@ impl Ide {
         }) else {
             return;
         };
-        let Some(i) = self.ensure(&path) else { return };
+        let Some(i) = self.source_index(&path) else {
+            return;
+        };
         if let Some(old) = self.docs.get(self.active) {
             let dest = if forward {
                 &mut self.history
@@ -283,6 +292,7 @@ impl Ide {
             dest.push((old.path.clone(), old.cursor));
         }
         self.active = i;
+        self.docs[i].cursor = cursor;
         self.docs[i].jump = Some(cursor);
         self.focus_edit = true;
     }
@@ -365,23 +375,16 @@ impl Ide {
     fn exec(&mut self, s: &str) {
         self.launch(s.split_whitespace().map(String::from).collect())
     }
-    fn service_name(&self) -> &str {
-        if let Some(info) = self.language() {
-            return &info.language;
-        }
-        if self
-            .docs
-            .get(self.active)
-            .is_some_and(|d| d.path.extension().is_some_and(|e| e == "rs"))
-            || self
-                .docs
+    fn service_config(&self) -> Option<&plugins::Info> {
+        self.language().or_else(|| {
+            self.docs
                 .get(self.active)
-                .is_some_and(|d| d.path.ends_with("Cargo.toml"))
-        {
-            "rust"
-        } else {
-            ""
-        }
+                .filter(|d| d.path.ends_with("Cargo.toml"))
+                .and_then(|_| self.cargo())
+        })
+    }
+    fn service_name(&self) -> &str {
+        self.service_config().map_or("", |l| l.language.as_str())
     }
     // Keep one initialized server warm when switching between languages.
     fn switch_language(&mut self) {
@@ -412,17 +415,15 @@ impl Ide {
         self.ready = false;
         self.pending = None;
         self.server = None;
+        self.nav = Default::default();
         self.completions = None;
         self.analyzer = self.service_name().to_owned();
         if self.analyzer.is_empty() {
             return;
         }
-        let config = self.language().cloned().unwrap_or_else(|| plugins::Info {
-            language: "rust".into(),
-            extensions: vec!["rs".into()],
-            server: vec!["rust-analyzer".into()],
-            ..Default::default()
-        });
+        let Some(config) = self.service_config().cloned() else {
+            return;
+        };
         if config.server.is_empty() {
             return;
         }
@@ -437,12 +438,7 @@ impl Ide {
             return;
         }
         self.switch_language();
-        if self.language().is_none()
-            && !self
-                .docs
-                .get(self.active)
-                .is_some_and(|d| d.path.extension().is_some_and(|x| x == "rs"))
-        {
+        if self.language().is_none() {
             self.status = "No language service for this file".into();
             return;
         }
@@ -455,6 +451,11 @@ impl Ide {
         };
         let mut params = json!({"textDocument":{"uri":lsp::uri(&d.path)},"position":d.position()});
         match method {
+            "workspace/symbol" => params = json!({"query":self.nav.query}),
+            "codeAction" => {
+                let position = d.position();
+                params = json!({"textDocument":{"uri":lsp::uri(&d.path)},"range":{"start":position,"end":position},"context":{"diagnostics":[]}});
+            }
             "rename" => params["newName"] = json!(self.rename),
             "references" => params["context"] = json!({"includeDeclaration":true}),
             "formatting" => params["options"] = json!({"tabSize":4,"insertSpaces":true}),
@@ -463,7 +464,7 @@ impl Ide {
         let s = self.server.as_mut().unwrap();
         match s
             .sync(&self.docs)
-            .and_then(|_| s.request(&format!("textDocument/{method}"), params.clone()))
+            .and_then(|_| s.request(&navigation::wire_method(method), params.clone()))
         {
             Ok(id) => {
                 self.pending = Some((
@@ -492,7 +493,7 @@ impl Ide {
         }
         if m["error"]["code"] == -32801 && retries < 4 {
             if let Some(s) = &mut self.server {
-                if let Ok(id) = s.request(&format!("textDocument/{method}"), params.clone()) {
+                if let Ok(id) = s.request(&navigation::wire_method(&method), params.clone()) {
                     self.pending = Some((id, method, snap, params, retries + 1));
                     return;
                 }
@@ -550,74 +551,81 @@ impl Ide {
             } else if let Some(new) = edited(&d.text, r) {
                 self.preview = vec![(d.path.clone(), d.text.clone(), new)];
             }
-        } else if method == "rename" {
-            self.preview.clear();
-            let mut changes = r["changes"].as_object().cloned().unwrap_or_default();
-            if let Some(entries) = r["documentChanges"].as_array() {
-                for entry in entries {
-                    let Some(uri) = entry["textDocument"]["uri"].as_str() else {
-                        self.status = "File operations are unsupported".into();
-                        return;
-                    };
-                    if changes
-                        .insert(uri.to_owned(), entry["edits"].clone())
-                        .is_some()
-                    {
-                        self.status = "Multiple edit batches for one file".into();
-                        return;
-                    }
-                }
-            }
-            if !changes.is_empty() {
-                let mut plan = vec![];
-                for (u, edits) in &changes {
-                    let Some(i) = lsp::path(u).and_then(|p| self.ensure(&p)) else {
-                        self.status = "Cannot edit all affected files".into();
-                        return;
-                    };
-                    let d = &self.docs[i];
-                    let Some(new) = edited(&d.text, edits) else {
-                        self.status = "Invalid edit".into();
-                        return;
-                    };
-                    plan.push((d.path.clone(), d.text.clone(), new));
-                }
-                self.preview = plan;
-            } else {
-                self.status = "Unsupported workspace edit".into()
-            }
-        } else if matches!(
-            method.as_str(),
-            "definition" | "typeDefinition" | "implementation" | "references"
-        ) {
-            self.hits.clear();
-            for loc in r
+        } else if method == "codeAction" {
+            self.nav.actions = r
                 .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or(std::slice::from_ref(r))
-            {
-                if let Some(p) = loc["uri"].as_str().and_then(lsp::path) {
-                    let line = loc["range"]["start"]["line"].as_u64().unwrap_or(0) as usize;
-                    self.hits.push((p, line, method.clone()))
+                .into_iter()
+                .flatten()
+                .filter(|a| a["edit"].is_object() && a["disabled"].is_null())
+                .cloned()
+                .collect();
+            self.nav.action_snapshot = snap;
+            if self.nav.actions.is_empty() {
+                self.status = "No applicable text edits at the cursor".into()
+            }
+        } else if matches!(method.as_str(), "callers" | "callees") {
+            let Some(item) = r.get(0) else {
+                self.status = "No function found here".into();
+                return;
+            };
+            let request = if method == "callers" {
+                "callHierarchy/incomingCalls"
+            } else {
+                "callHierarchy/outgoingCalls"
+            };
+            let params = json!({"item":item});
+            if let Some(server) = self.server.as_mut() {
+                match server.request(request, params.clone()) {
+                    Ok(id) => self.pending = Some((id, request.into(), snap, params, 0)),
+                    Err(e) => self.status = e.to_string(),
                 }
             }
-            if self.hits.len() == 1 {
-                let (p, l, _) = self.hits[0].clone();
-                self.open(p, l)
-            } else {
-                self.terminal_view = false;
-                self.bottom = true;
-                self.log.clear()
-            }
+        } else if method == "rename" {
+            self.preview_edit(r)
+        } else if navigation::is_location(&method) {
+            self.show_locations(&method, r)
         } else {
             self.terminal_view = false;
             self.bottom = true;
             self.hits.clear();
-            self.log = r["contents"]["value"]
-                .as_str()
-                .or(r["contents"].as_str())
-                .map(String::from)
-                .unwrap_or_else(|| serde_json::to_string_pretty(r).unwrap());
+            self.log = navigation::documentation(r);
+        }
+    }
+    fn preview_edit(&mut self, r: &Value) {
+        self.preview.clear();
+        let mut changes = r["changes"].as_object().cloned().unwrap_or_default();
+        if let Some(entries) = r["documentChanges"].as_array() {
+            for entry in entries {
+                let Some(uri) = entry["textDocument"]["uri"].as_str() else {
+                    self.status = "File operations are unsupported".into();
+                    return;
+                };
+                if changes
+                    .insert(uri.to_owned(), entry["edits"].clone())
+                    .is_some()
+                {
+                    self.status = "Multiple edit batches for one file".into();
+                    return;
+                }
+            }
+        }
+        if !changes.is_empty() {
+            let mut plan = vec![];
+            for (u, edits) in &changes {
+                let Some(i) = lsp::path(u).and_then(|p| self.ensure(&p)) else {
+                    self.status = "Cannot edit all affected files".into();
+                    return;
+                };
+                let d = &self.docs[i];
+                let Some(new) = edited(&d.text, edits) else {
+                    self.status = "Invalid edit".into();
+                    return;
+                };
+                plan.push((d.path.clone(), d.text.clone(), new));
+            }
+            self.preview = plan;
+        } else {
+            self.status = "Unsupported workspace edit".into()
         }
     }
     fn apply(&mut self, undo: bool) {
@@ -643,77 +651,5 @@ impl Ide {
         }
         self.undo = std::mem::take(&mut self.preview);
         self.persist()
-    }
-    fn find(&mut self, project: bool, replace: bool) {
-        if self.search.is_empty() {
-            return;
-        }
-        let pattern = if self.regex {
-            self.search.clone()
-        } else {
-            regex::escape(&self.search)
-        };
-        let re = match regex::RegexBuilder::new(&pattern)
-            .case_insensitive(!self.case)
-            .build()
-        {
-            Ok(r) => r,
-            Err(e) => {
-                self.status = e.to_string();
-                return;
-            }
-        };
-        self.hits.clear();
-        self.preview.clear();
-        self.log.clear();
-        self.terminal_view = false;
-        self.bottom = true;
-        let paths = if project {
-            self.files.clone()
-        } else {
-            self.docs
-                .get(self.active)
-                .map(|d| vec![d.path.clone()])
-                .unwrap_or_default()
-        };
-        for p in paths {
-            let owned;
-            let d = if let Some(d) = self.docs.iter().find(|d| d.path == p) {
-                d
-            } else {
-                let Ok(doc) = Doc::load(&p) else { continue };
-                owned = doc;
-                &owned
-            };
-            if d.readonly {
-                continue;
-            }
-            if replace && re.is_match(&d.text) {
-                let new = if self.regex {
-                    re.replace_all(&d.text, self.replace.as_str())
-                } else {
-                    re.replace_all(&d.text, regex::NoExpand(&self.replace))
-                };
-                self.preview.push((p, d.text.clone(), new.into_owned()))
-            } else if !replace {
-                for (line, t) in d.text.lines().enumerate() {
-                    if re.is_match(t) {
-                        self.hits
-                            .push((p.clone(), line, t.chars().take(180).collect()));
-                        if self.hits.len() == 1000 {
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        for (p, _, _) in self.preview.clone() {
-            self.ensure(&p);
-        }
-        self.status = format!(
-            "{} matching lines · {} files to change",
-            self.hits.len(),
-            self.preview.len()
-        );
     }
 }

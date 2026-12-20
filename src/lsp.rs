@@ -68,7 +68,7 @@ impl Server {
         }
         let mut child = cmd
             .args(&config.server[1..])
-            .env("RA_NUM_THREADS", "1")
+            .envs(&config.server_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -87,12 +87,28 @@ impl Server {
             diagnostics: HashMap::new(),
             synced: Instant::now(),
         };
-        let options = if server.config.language == "rust" {
-            json!({"numThreads":1,"checkOnSave":false,"cargo":{"extraEnv":{"CARGO_BUILD_JOBS":"1"}}})
+        let options = if server.config.options.is_object() {
+            server.config.options.clone()
         } else {
             json!({})
         };
-        server.request("initialize",json!({"processId":std::process::id(),"rootUri":uri(root),"capabilities":{"workspace":{"workspaceEdit":{"documentChanges":false}},"textDocument":{"hover":{"contentFormat":["plaintext"]}}},"initializationOptions":options}))?;
+        server.request("initialize",json!({
+            "processId":std::process::id(),
+            "rootUri":uri(root),
+            "capabilities":{
+                "workspace":{"workspaceEdit":{"documentChanges":false}},
+                "textDocument":{
+                    "codeAction":{"codeActionLiteralSupport":{"codeActionKind":{
+                        "valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source"]
+                    }}},
+                    "definition":{"linkSupport":true},
+                    "implementation":{"linkSupport":true},
+                    "typeDefinition":{"linkSupport":true},
+                    "hover":{"contentFormat":["plaintext"]}
+                }
+            },
+            "initializationOptions":options
+        }))?;
         Ok(server)
     }
     fn send(&mut self, msg: Value) -> io::Result<()> {

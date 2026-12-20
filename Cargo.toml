@@ -1,5 +1,5 @@
 [workspace]
-members = ["plugin-sdk", "plugins/python", "plugins/rainbow-brackets"]
+members = ["plugin-sdk", "plugins/python","plugins/rust", "plugins/rainbow-brackets"]
 resolver = "2"
 
 [package]

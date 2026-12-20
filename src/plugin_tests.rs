@@ -4,7 +4,7 @@ use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 fn library(name: &str) -> String {
     format!("{DLL_PREFIX}forge_{name}{DLL_SUFFIX}")
 }
-fn install(dir: &Path, name: &str) -> String {
+pub(super) fn install(dir: &Path, name: &str) -> String {
     let file = library(name);
     let exe = std::env::current_exe().unwrap();
     let source = exe.parent().unwrap().parent().unwrap().join(&file);
@@ -64,6 +64,41 @@ fn hot_plugins() {
     assert!(p.spans("py", src).is_empty());
 }
 
+#[test]
+#[ignore = "requires workspace libraries"]
+fn rust_activation_and_external_location_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let workspace = root.join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let file = workspace.join("main.rs");
+    fs::write(&file, "fn main() {}").unwrap();
+    let dependency = root.join("lib.rs");
+    fs::write(&dependency, "// library\n/*🦀*/ fn f() {}").unwrap();
+    let mut ide = Ide::restore(workspace, file, root.join("state.json"));
+    assert!(ide.service_name().is_empty());
+    assert!(ide.plugins.spans("rs", "fn main() {}").is_empty());
+    let _plugins = super::test_rust(&mut ide);
+    assert_eq!(ide.service_name(), "rust");
+    assert_eq!(
+        ide.plugins.spans("rs", "fn main() {}")[0],
+        (0, 2, forge_plugin::KEYWORD)
+    );
+    let link = json!({"targetUri":lsp::uri(&dependency),"targetSelectionRange":{"start":{"line":1,"character":10}}});
+    ide.show_locations("definition", &link);
+    assert_eq!(ide.docs.len(), 1);
+    ide.trusted = true;
+    ide.show_locations("definition", &link);
+    let d = &ide.docs[ide.active];
+    assert!(d.readonly);
+    assert_eq!(d.text.chars().nth(d.cursor), Some('f'));
+    assert!(ide.ensure(&dependency).is_none());
+    ide.navigate(false);
+    ide.plugins.change(&library("rust"), false);
+    assert!(ide.service_name().is_empty());
+    assert!(ide.cargo().is_none());
+    assert!(ide.plugins.spans("rs", "fn main() {}").is_empty());
+}
 fn wait(ide: &mut Ide, done: impl Fn(&Ide) -> bool) {
     let start = Instant::now();
     while !done(ide) {

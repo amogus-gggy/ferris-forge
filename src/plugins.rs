@@ -14,6 +14,10 @@ pub struct Info {
     pub extensions: Vec<String>,
     pub language: String,
     pub server: Vec<String>,
+    pub workspace: String,
+    pub navigation: Vec<[String; 2]>,
+    pub server_env: BTreeMap<String, String>,
+    pub options: Value,
     pub server_paths: BTreeMap<String, String>,
     pub symbols: Vec<String>,
     pub commands: Vec<Vec<String>>,
@@ -276,6 +280,15 @@ impl Plugins {
         self.visible = visible;
     }
 }
+#[cfg(test)]
+pub fn test_rust(ide: &mut Ide) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let name = tests::install(dir.path(), "rust");
+    ide.plugins = Plugins::start(dir.path().into());
+    ide.plugins.change(&name, true);
+    assert!(ide.cargo().is_some(), "{:?}", ide.plugins.errors);
+    dir
+}
 impl Ide {
     pub fn language(&self) -> Option<&Info> {
         let ext = self.docs.get(self.active)?.path.extension()?.to_str()?;
@@ -284,11 +297,27 @@ impl Ide {
             .find(|p| !p.info.language.is_empty())
             .map(|p| &p.info)
     }
+    pub fn cargo(&self) -> Option<&Info> {
+        self.plugins
+            .loaded
+            .values()
+            .find(|p| p.info.workspace == "cargo")
+            .map(|p| &p.info)
+    }
+    pub fn tools(&self) -> Option<&Info> {
+        self.language().or_else(|| self.cargo())
+    }
     pub fn plugin_command(&mut self, index: usize) {
-        let Some(args) = self.language().and_then(|l| l.commands.get(index)) else {
+        let Some(args) = self.tools().and_then(|l| l.commands.get(index)) else {
             return;
         };
-        let path = &self.docs[self.active].path;
+        let Some(doc) = self.docs.get(self.active) else {
+            if !args.iter().any(|s| s.contains("{file}")) {
+                self.start_task(args[1..].to_vec(), true)
+            }
+            return;
+        };
+        let path = &doc.path;
         let path = path
             .strip_prefix(&self.root)
             .unwrap_or(path)

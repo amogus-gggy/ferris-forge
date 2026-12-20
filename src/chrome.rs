@@ -253,13 +253,6 @@ pub fn panel_frame(ctx: &Context) -> Frame {
         .rounding(8.)
 }
 
-const RUNS: [(&str, &str); 4] = [
-    ("cargo run", "cargo run"),
-    ("cargo build", "cargo build --message-format=json"),
-    ("cargo check", "cargo check --message-format=json"),
-    ("cargo test", "cargo test --workspace"),
-];
-
 impl Ide {
     fn switch_project(&mut self, path: PathBuf) {
         self.persist();
@@ -307,7 +300,7 @@ impl Ide {
         if action(ui, "Terminal", "Alt+F12") {
             self.toggle_terminal()
         }
-        if action(ui, "Cargo", "") {
+        if action(ui, "Tasks", "") {
             self.cargo_open = true;
             if ui.ctx().screen_rect().width() < 1020. {
                 self.tree = false
@@ -317,7 +310,12 @@ impl Ide {
             self.confirm = true
         }
     }
+    pub fn show_plugins(&mut self) {
+        self.plugins.refresh();
+        self.plugins.visible = true;
+    }
     pub fn show_find(&mut self) {
+        self.matches.hidden = false;
         self.side = 2;
         self.tree = true;
         self.focus_find = true;
@@ -470,8 +468,7 @@ impl Ide {
                 ui.spacing_mut().item_spacing.y = 9.;
                 ui.label(RichText::new("Appearance").font(heading()));
                 if action(ui, "Plugins…", "") {
-                    self.plugins.refresh();
-                    self.plugins.visible = true;
+                    self.show_plugins();
                 }
                 ui.checkbox(&mut self.light, "Light theme");
                 ui.label("Editor and terminal font size");
@@ -490,7 +487,7 @@ impl Ide {
                 ui.add_space(4.);
             }
             let actions = self
-                .language()
+                .tools()
                 .map(|l| {
                     l.commands
                         .iter()
@@ -498,11 +495,17 @@ impl Ide {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let selected = self.plugins.choice.min(actions.len().saturating_sub(1));
+            let cargo = self.tools().is_some_and(|l| l.workspace == "cargo");
+            let selected = (if cargo {
+                self.run_choice
+            } else {
+                self.plugins.choice
+            })
+            .min(actions.len().saturating_sub(1));
             let title = actions
                 .get(selected)
                 .map(String::as_str)
-                .unwrap_or(RUNS[self.run_choice].0);
+                .unwrap_or("Plugins…");
             let options = tool(ui, Icon::More, "Run actions", false);
             popup(ui, &options, |ui| {
                 for (index, label) in actions.iter().enumerate() {
@@ -513,10 +516,8 @@ impl Ide {
                 if !actions.is_empty() {
                     ui.separator();
                 }
-                for (label, cmd) in RUNS {
-                    if action(ui, label, "") {
-                        self.exec(cmd)
-                    }
+                if actions.is_empty() && action(ui, "Plugins…", "") {
+                    self.show_plugins()
                 }
                 if !self.last.is_empty() && action(ui, "Repeat", "Shift+F10") {
                     self.launch(self.last.clone())
@@ -528,7 +529,7 @@ impl Ide {
                 }
             } else if tool(ui, Icon::Run, title, false).clicked() {
                 if actions.is_empty() {
-                    self.exec(RUNS[self.run_choice].1)
+                    self.show_plugins()
                 } else {
                     self.plugin_command(selected)
                 }
@@ -537,7 +538,7 @@ impl Ide {
                 if actions.len() > 1 {
                     self.plugin_command(1)
                 } else {
-                    self.exec(RUNS[1].1)
+                    self.show_plugins()
                 }
             }
             let (r, select) = ui.allocate_exact_size(vec2(117., 28.), Sense::click());
@@ -568,19 +569,17 @@ impl Ide {
                 if !actions.is_empty() {
                     for (i, label) in actions.iter().enumerate() {
                         if action(ui, label, if i == selected { "Selected" } else { "" }) {
-                            self.plugins.choice = i
+                            if cargo {
+                                self.run_choice = i
+                            } else {
+                                self.plugins.choice = i
+                            }
                         }
                     }
                     return;
                 }
-                for (i, (label, _)) in RUNS.iter().enumerate() {
-                    if action(
-                        ui,
-                        label,
-                        if self.run_choice == i { "Selected" } else { "" },
-                    ) {
-                        self.run_choice = i
-                    }
+                if action(ui, "Plugins…", "") {
+                    self.show_plugins()
                 }
             });
             if !self.trusted {
@@ -829,7 +828,7 @@ impl Ide {
                 if tool(
                     ui,
                     Icon::Package,
-                    self.language().map_or("Cargo", |l| &l.name),
+                    self.tools().map_or("Plugins", |l| &l.name),
                     visible,
                 )
                 .clicked()

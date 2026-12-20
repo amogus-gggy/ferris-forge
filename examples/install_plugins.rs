@@ -11,13 +11,15 @@ fn main() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Default::default(),
         Err(e) => return Err(e),
     };
-    for name in ["forge_python", "forge_rainbow_brackets"] {
+    for name in ["forge_rust", "forge_python", "forge_rainbow_brackets"] {
         let file = std::env::consts::DLL_PREFIX.to_owned() + name + std::env::consts::DLL_SUFFIX;
         let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
         io::copy(&mut fs::File::open(bin.join(&file))?, &mut temp)?;
         temp.persist(dir.join(&file))?;
         println!("Installed {}", dir.join(&file).display());
-        enabled.entry(file).or_insert(false);
+        enabled
+            .entry(file)
+            .or_insert(name == "forge_rust" && env::args().any(|arg| arg == "--enable-rust"));
     }
     let temp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&temp, &enabled)?;

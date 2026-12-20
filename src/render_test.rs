@@ -17,6 +17,7 @@ fn render_workspace() {
     fs::create_dir_all(root.join("target")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut ide = Ide::restore(root.clone(), root.clone(), dir.path().join("session.json"));
+    let _plugins = plugins::test_rust(&mut ide);
     ide.open(root.join("src/main.rs"), 0);
     ide.open(root.join("src/run.rs"), 0);
     let ctx = Context::default();
@@ -24,6 +25,7 @@ fn render_workspace() {
     let mut renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
     for (width, height, variant) in [
         (1440u32, 900u32, "dark"),
+        (1280, 760, "search"),
         (1024, 720, "trust"),
         (1440, 860, "cargo"),
         (1152, 720, "output"),
@@ -32,6 +34,14 @@ fn render_workspace() {
         (1280, 820, "tabs"),
         (1280, 820, "empty"),
     ] {
+        if variant == "search" {
+            ide.side = 2;
+            ide.search = "use".into();
+            ide.find(false, false)
+        } else {
+            ide.search.clear();
+            ide.side = 0;
+        }
         if variant == "cargo" {
             ide.trusted = true;
             ide.status.clear();
@@ -70,6 +80,7 @@ fn render_workspace() {
             ide.docs.clear();
             ide.active = 0;
         }
+        ide.analyzer = ide.service_name().to_string();
         ide.light = variant == "light";
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
