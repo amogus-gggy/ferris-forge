@@ -47,7 +47,7 @@ cargo build --workspace --locked
 cargo run --locked --example install_plugins
 ```
 
-Open the gear menu and choose **Plugins…**. **Enable** loads a library immediately. **Reload** picks up a replacement while the editor stays open. New libraries start disabled. Your choices live in `plugins/states.json` beside the executable. Only enable trusted libraries. Native plugins run with your account permissions even when project commands are restricted.
+Open **Settings → Plugins** from the gear icon. **Enable** loads a library immediately. **Reload** picks up a replacement while the editor stays open. New libraries start disabled. Your choices live in `plugins/states.json` beside the executable. Only enable trusted libraries. Native plugins run with your account permissions even when project commands are restricted.
 
 - **Rust** provides syntax highlighting, Cargo tasks and rust-analyzer integration. Disabling it detaches Rust tools without closing files.
 - **Rainbow Brackets** colors matching brackets by nesting depth.
@@ -65,10 +65,20 @@ See the [plugin guide and SDK example](slop_docs/plugins.md) in Russian for inst
 
 Build, check, run, test, Clippy and documentation commands save edited buffers first. The repository and tools launched by the IDE default to one Cargo build job.
 
-## Shortcuts
+## Git and settings
+
+Open the repository root, trust the project and press **Alt+9**. In **Changes**, click a file to review its diff. Stage a whole file with **+** or click **Stage hunk** next to a block in a modified text file. Select the staged copy to undo individual hunks. **Ctrl+K** focuses the message field. **Commit staged** uses the Git index, so other edits stay in your working tree.
+
+Use **Log** to search the latest 120 commits and view their patches. **Branches** lets you create and switch local branches, stash tracked changes, apply a stash, fetch, fast-forward from the same branch on a remote or push with confirmation. Git uses your configured identity and credentials. Set up authentication outside the IDE first. Resolve merge conflicts in the editor or terminal.
+
+Open **Settings → Keymap** to search by command or combination. Select a shortcut and press a replacement. Clear conflicting bindings first. **Apply** saves preferences in `settings.json` alongside the session. Settings also cover theme, editor and terminal text sizes, indentation guides, automatic reload, Git badges and diff context. Plugin changes take effect immediately.
+
+## Default shortcuts
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl+Alt+S | Settings |
+| Alt+9 / Ctrl+K / Ctrl+Shift+K | Git / commit message / review push |
 | Ctrl+O / Ctrl+Shift+O | Open a file / folder |
 | Ctrl+S | Save all buffers |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |

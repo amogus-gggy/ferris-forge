@@ -339,7 +339,7 @@ impl Ide {
             if t.ended {
                 ui.label("Shell exited. Close the session to start another.");
             }
-            if let Some(err) = t.show(ui, self.zoom) {
+            if let Some(err) = t.show(ui, self.settings.values.terminal_size) {
                 self.status = err
             }
         } else if ui

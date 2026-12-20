@@ -59,3 +59,5 @@ cargo test --locked -- ui::render_test::render_workspace --ignored --exact
 ## Open a pull request
 
 Explain what changed, how to reproduce the old behavior and what you verified. Include the OS, toolchain and commands you ran. For interface changes, add a screenshot or describe the interaction. Call out any untested platform or migration risk so reviewers can focus their checks.
+
+For changes to the Git panel or keymap, inspect the offscreen renders in `target/preview-git.png`, `target/preview-settings.png` and `target/preview-settings-small.png`. The Git integration test uses a temporary working tree and a local bare remote.

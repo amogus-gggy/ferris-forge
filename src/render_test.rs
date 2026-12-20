@@ -26,6 +26,9 @@ fn render_workspace() {
     for (width, height, variant) in [
         (1440u32, 900u32, "dark"),
         (1280, 760, "search"),
+        (1280, 760, "settings"),
+        (680, 500, "settings-small"),
+        (1280, 760, "git"),
         (1024, 720, "trust"),
         (1440, 860, "cargo"),
         (1152, 720, "output"),
@@ -42,6 +45,17 @@ fn render_workspace() {
         } else {
             ide.search.clear();
             ide.side = 0;
+        }
+        ide.settings.open = false;
+        ide.settings.values.git_badges = false;
+        ide.settings.values.git_refresh = false;
+        if variant.starts_with("settings") {
+            ide.settings.begin(2);
+        }
+        if variant == "git" {
+            ide.trusted = true;
+            ide.side = 4;
+            ide.git.sample();
         }
         if variant == "cargo" {
             ide.trusted = true;

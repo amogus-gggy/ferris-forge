@@ -64,7 +64,6 @@ impl Plugin {
 }
 #[derive(Default)]
 pub struct Plugins {
-    pub visible: bool,
     pub dir: PathBuf,
     enabled: BTreeMap<String, bool>,
     loaded: BTreeMap<String, Plugin>,
@@ -223,64 +222,54 @@ impl Plugins {
         out.spans.sort_unstable_by_key(|s| s.0);
         out.spans
     }
-    pub fn window(&mut self, ctx: &Context) {
-        if !self.visible {
-            return;
+    pub fn panel(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 8.;
+        ui.label("Enable only trusted libraries. Plugins run with your permissions.");
+        ui.horizontal(|ui| {
+            if ui.button("Refresh").clicked() {
+                self.refresh();
+            }
+            let path = chrome::display_path(&self.dir);
+            ui.add(Label::new(RichText::new(&path).weak()).truncate())
+                .on_hover_text(path);
+        });
+        if !self.message.is_empty() {
+            ui.colored_label(Color32::LIGHT_RED, &self.message);
         }
-        let mut visible = true;
-
-        Window::new("Plugins")
-            .open(&mut visible)
-            .default_width(490.)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.;
-                ui.label("Enable only trusted libraries. Plugins run with your permissions.");
-                ui.horizontal(|ui| {
-                    if ui.button("Refresh").clicked() {
-                        self.refresh();
-                    }
-                    let path = chrome::display_path(&self.dir);
-                    ui.add(Label::new(RichText::new(&path).weak()).truncate())
-                        .on_hover_text(path);
-                });
-                if !self.message.is_empty() {
-                    ui.colored_label(Color32::LIGHT_RED, &self.message);
-                }
-                ui.separator();
-                if self.enabled.is_empty() {
-                    ui.label("Copy libraries into this folder and refresh.");
-                }
-                ScrollArea::vertical().max_height(360.).show(ui, |ui| {
-                    for (name, wanted) in self.enabled.clone() {
-                        let active = self.loaded.get(&name);
-                        let title = active
-                            .map(|p| p.info.name.clone())
-                            .unwrap_or_else(|| name.clone());
-                        let loaded = active.is_some();
-                        ui.horizontal(|ui| {
-                            let label = Label::new(RichText::new(title).strong()).truncate();
-                            ui.add_sized([185., 24.], label).on_hover_text(&name);
-                            ui.weak(if loaded { "Active" } else { "Inactive" });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .button(if wanted { "Disable" } else { "Enable" })
-                                    .clicked()
-                                {
-                                    self.change(&name, !wanted);
-                                }
-                                if wanted && ui.button("Reload").clicked() {
-                                    self.change(&name, true);
-                                }
-                            });
+        ui.separator();
+        if self.enabled.is_empty() {
+            ui.label("Copy libraries into this folder and refresh.");
+        }
+        ScrollArea::vertical()
+            .max_height(ui.available_height().max(95.))
+            .show(ui, |ui| {
+                for (name, wanted) in self.enabled.clone() {
+                    let active = self.loaded.get(&name);
+                    let title = active
+                        .map(|p| p.info.name.clone())
+                        .unwrap_or_else(|| name.clone());
+                    let loaded = active.is_some();
+                    ui.horizontal(|ui| {
+                        let label = Label::new(RichText::new(title).strong()).truncate();
+                        ui.add_sized([185., 24.], label).on_hover_text(&name);
+                        ui.weak(if loaded { "Active" } else { "Inactive" });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .button(if wanted { "Disable" } else { "Enable" })
+                                .clicked()
+                            {
+                                self.change(&name, !wanted);
+                            }
+                            if wanted && ui.button("Reload").clicked() {
+                                self.change(&name, true);
+                            }
                         });
-                        if let Some(e) = self.errors.get(&name) {
-                            ui.colored_label(Color32::LIGHT_RED, e);
-                        }
+                    });
+                    if let Some(e) = self.errors.get(&name) {
+                        ui.colored_label(Color32::LIGHT_RED, e);
                     }
-                });
+                }
             });
-        self.visible = visible;
     }
 }
 #[cfg(test)]

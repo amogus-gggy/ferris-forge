@@ -167,20 +167,20 @@ impl Ide {
             ("Complete", "Ctrl+Space", "completion"),
             ("Format", "Ctrl+Alt+L", "formatting"),
         ] {
-            if action(ui, label, keys) {
+            if action(ui, label, self.settings.values.key(keys)) {
                 self.ask(method)
             }
         }
-        if action(ui, "Go to file…", "Ctrl+Shift+N") {
+        if action(ui, "Go to file…", self.settings.values.key("Ctrl+Shift+N")) {
             self.nav.prompt("File")
         }
-        if action(ui, "File structure", "Ctrl+F12") {
+        if action(ui, "File structure", self.settings.values.key("Ctrl+F12")) {
             self.nav.prompt("Structure")
         }
-        if action(ui, "Go to symbol…", "Ctrl+Alt+N") {
+        if action(ui, "Go to symbol…", self.settings.values.key("Ctrl+Alt+N")) {
             self.nav.prompt("Symbol")
         }
-        if action(ui, "Go to line…", "Ctrl+G") {
+        if action(ui, "Go to line…", self.settings.values.key("Ctrl+G")) {
             self.nav.prompt("Line")
         }
         if let Some(lang) = self.language() {
@@ -190,7 +190,7 @@ impl Ide {
                 }
             }
         }
-        if action(ui, "Rename…", "Shift+F6") {
+        if action(ui, "Rename…", self.settings.values.key("Shift+F6")) {
             self.rename_open = true;
             self.focus_edit = false
         }
@@ -198,7 +198,7 @@ impl Ide {
             self.apply(true)
         }
         ui.separator();
-        if action(ui, "Close tab", "Ctrl+W") {
+        if action(ui, "Close tab", self.settings.values.key("Ctrl+W")) {
             self.close_tab(self.active)
         }
     }
@@ -306,7 +306,12 @@ impl Ide {
                     });
                 });
             if overflow {
-                let list = tool(ui, Icon::Down, "Open tabs    Ctrl+Tab", false);
+                let list = tool(
+                    ui,
+                    Icon::Down,
+                    &self.settings.values.hint("Open tabs", "Ctrl+Tab"),
+                    false,
+                );
                 popup(ui, &list, |ui| {
                     ui.set_width(310.);
                     ScrollArea::vertical().max_height(300.).show(ui, |ui| {
@@ -352,13 +357,13 @@ impl Ide {
             );
             ui.add_space(12.);
             ui.allocate_ui_with_layout(vec2(204., 90.), Layout::top_down(Align::Min), |ui| {
-                if action(ui, "Open file…", "Ctrl+O") {
+                if action(ui, "Open file…", self.settings.values.key("Ctrl+O")) {
                     self.pick_file()
                 }
-                if action(ui, "Open folder…", "Ctrl+Shift+O") {
+                if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {
                     self.pick_folder()
                 }
-                if action(ui, "Show project", "Alt+1") {
+                if action(ui, "Show project", self.settings.values.key("Alt+1")) {
                     self.tree = true;
                     self.side = 0
                 }
@@ -378,6 +383,11 @@ impl Ide {
         let gutter = ((d.text.matches('\n').count() + 1).to_string().len() as f32 * size * 0.6
             + 31.)
             .max(54.);
+        let gutter = if self.settings.values.numbers {
+            gutter
+        } else {
+            12.
+        };
         let mut scroll = ScrollArea::both()
             .auto_shrink([false, false])
             .id_salt(("editor", &d.path));
@@ -450,7 +460,7 @@ impl Ide {
             if y.top() > rect.bottom() {
                 break;
             }
-            if n == current {
+            if self.settings.values.current_line && n == current {
                 painter.set(
                     line,
                     Shape::rect_filled(
@@ -460,19 +470,24 @@ impl Ide {
                     ),
                 );
             }
-            painter.text(
-                pos2(numbers.right() - 13., y.center().y),
-                Align2::RIGHT_CENTER,
-                n + 1,
-                FontId::monospace((size - 1.).max(10.)),
-                if n == current {
-                    ink(ui)
-                } else {
-                    tone(ui, 0x657285, 0x8491a2)
-                },
-            );
+            if self.settings.values.numbers {
+                painter.text(
+                    pos2(numbers.right() - 13., y.center().y),
+                    Align2::RIGHT_CENTER,
+                    n + 1,
+                    FontId::monospace((size - 1.).max(10.)),
+                    if n == current {
+                        ink(ui)
+                    } else {
+                        tone(ui, 0x657285, 0x8491a2)
+                    },
+                );
+            }
+            if !self.settings.values.guides {
+                continue;
+            }
             let spaces = row.glyphs.iter().take_while(|g| g.chr == ' ').count();
-            for i in (4..spaces).step_by(4) {
+            for i in (self.settings.values.indent..spaces).step_by(self.settings.values.indent) {
                 let x = out.galley_pos.x + step * i as f32;
                 if x > numbers.right() && x < rect.right() {
                     strokes.push(Shape::line_segment(

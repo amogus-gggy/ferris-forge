@@ -20,7 +20,7 @@ impl Ide {
                 if let Ok(mut fresh) = Doc::load(&d.path) {
                     fresh.readonly |= !d.path.starts_with(&self.root);
                     if d.raw != fresh.raw {
-                        if d.dirty() {
+                        if d.dirty() || !self.settings.values.auto_reload {
                             d.conflict = true
                         } else {
                             let cursor = d.cursor;
@@ -129,11 +129,13 @@ impl Ide {
     fn draw(&mut self, ctx: &Context) {
         self.switch_language();
         self.poll();
+        self.git_tick(ctx);
         if let Some(t) = &mut self.terminal {
             t.poll();
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F12)) {
-            self.toggle_terminal()
+        let modal = self.settings.open;
+        if modal {
+            self.settings.capture(ctx)
         }
         ctx.request_repaint_after(Duration::from_millis(
             if (self.bottom && self.terminal_view) || self.task.is_some() || self.pending.is_some()
@@ -147,106 +149,133 @@ impl Ide {
         let shell_focused = self.bottom
             && self.terminal_view
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let enabled = !self.confirm && !self.project.busy() && !shell_focused;
-        let hot = |mods, key| enabled && ctx.input_mut(|i| i.consume_key(mods, key));
-        if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::O) {
+        let pressed = if !modal && !self.confirm && !self.project.busy() {
+            self.settings.values.take(ctx, shell_focused)
+        } else {
+            None
+        };
+        let hot = |id: &str| pressed == Some(id);
+        if hot("Ctrl+Alt+S") {
+            self.settings.begin(0)
+        }
+        if hot("Alt+F12") {
+            self.toggle_terminal()
+        }
+        if hot("Shift+F6") {
+            self.rename_open = true;
+            self.focus_edit = false;
+            ctx.memory_mut(|m| m.stop_text_input());
+        }
+        if hot("Alt+9") {
+            self.toggle_git()
+        }
+        if hot("Ctrl+K") {
+            self.open_git(0);
+            self.git.focus = true
+        }
+        if hot("Ctrl+Shift+K") {
+            self.open_git(2);
+            if self.trusted {
+                self.git.confirm_push();
+            }
+        }
+        if hot("Ctrl+Shift+O") {
             self.pick_folder()
-        } else if hot(Modifiers::CTRL, Key::O) {
+        } else if hot("Ctrl+O") {
             self.pick_file()
         }
         let count = self.docs.len();
         if count > 1 {
-            if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
+            if hot("Ctrl+Shift+Tab") {
                 self.activate_tab((self.active + count - 1) % count)
-            } else if hot(Modifiers::CTRL, Key::Tab) {
+            } else if hot("Ctrl+Tab") {
                 self.activate_tab((self.active + 1) % count)
             }
         }
-        if hot(Modifiers::CTRL, Key::W) && !self.docs.is_empty() {
+        if hot("Ctrl+W") && !self.docs.is_empty() {
             self.close_tab(self.active)
         }
-        if hot(Modifiers::CTRL | Modifiers::ALT, Key::ArrowLeft) {
+        if hot("Ctrl+Alt+Left") {
             self.navigate(false)
         }
-        if hot(Modifiers::CTRL | Modifiers::ALT, Key::ArrowRight) {
+        if hot("Ctrl+Alt+Right") {
             self.navigate(true)
         }
-        if hot(Modifiers::CTRL, Key::S) {
+        if hot("Ctrl+S") {
             self.save_all();
         }
-        if hot(Modifiers::CTRL | Modifiers::ALT, Key::B) {
+        if hot("Ctrl+Alt+B") {
             self.ask("implementation")
-        } else if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::B) {
+        } else if hot("Ctrl+Shift+B") {
             self.ask("typeDefinition")
-        } else if hot(Modifiers::CTRL, Key::B) {
+        } else if hot("Ctrl+B") {
             self.ask("definition")
         }
-        if hot(Modifiers::ALT, Key::Enter) {
+        if hot("Alt+Enter") {
             self.ask("codeAction")
         }
-        if hot(Modifiers::CTRL | Modifiers::ALT, Key::H) {
+        if hot("Ctrl+Alt+H") {
             self.ask("callers")
         }
-        if hot(Modifiers::CTRL, Key::Space) {
+        if hot("Ctrl+Space") {
             self.ask("completion")
         }
-        if hot(Modifiers::CTRL | Modifiers::ALT, Key::L) {
+        if hot("Ctrl+Alt+L") {
             self.ask("formatting")
         }
-        if hot(Modifiers::CTRL, Key::P) {
+        if hot("Ctrl+P") {
             self.ask("signatureHelp")
         }
-        if hot(Modifiers::CTRL, Key::Q) {
+        if hot("Ctrl+Q") {
             self.ask("hover")
         }
-        if hot(Modifiers::ALT, Key::F7) {
+        if hot("Alt+F7") {
             self.ask("references")
         }
         if self.side == 2 && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.matches.hidden = true;
             self.focus_edit = true;
         }
-        if hot(Modifiers::SHIFT, Key::F3) {
+        if hot("Shift+F3") {
             self.next_match(true, false)
-        } else if hot(Modifiers::NONE, Key::F3) {
+        } else if hot("F3") {
             self.next_match(false, false)
         }
-        if hot(Modifiers::CTRL, Key::F12) {
+        if hot("Ctrl+F12") {
             self.nav.prompt("Structure")
         }
-        if hot(Modifiers::CTRL | Modifiers::ALT | Modifiers::SHIFT, Key::N) {
-            self.nav.prompt("Symbol")
-        } else if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::N) {
+        if hot("Ctrl+Shift+N") {
             self.nav.prompt("File")
-        } else if hot(Modifiers::CTRL | Modifiers::ALT, Key::N) {
+        } else if hot("Ctrl+Alt+N") {
             self.nav.prompt("Symbol")
         }
-        if hot(Modifiers::CTRL, Key::G) {
+        if hot("Ctrl+G") {
             self.nav.prompt("Line")
         }
-        if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::I) {
+        if hot("Ctrl+Shift+I") {
             self.ask("peek")
         }
-        if hot(Modifiers::CTRL, Key::F) {
+        if hot("Ctrl+F") {
             self.matches.hidden = false;
             self.tree = true;
             self.side = 2;
             self.focus_find = true
         }
-        if hot(Modifiers::ALT, Key::Num1) {
-            self.tree = !self.tree
+        if hot("Alt+1") {
+            self.tree = !self.tree || self.side != 0;
+            self.side = 0;
         }
-        if hot(Modifiers::CTRL, Key::F9) {
+        if hot("Ctrl+F9") {
             if self.tools().is_some_and(|l| l.commands.len() > 1) {
                 self.plugin_command(1)
             } else {
                 self.show_plugins()
             }
         }
-        if hot(Modifiers::SHIFT, Key::F10) && !self.last.is_empty() {
+        if hot("Shift+F10") && !self.last.is_empty() {
             self.launch(self.last.clone())
         }
-        if hot(Modifiers::CTRL, Key::F2) {
+        if hot("Ctrl+F2") {
             if let Some(t) = &mut self.task {
                 t.stop()
             }
@@ -271,8 +300,7 @@ impl Ide {
             self.project_dialog(ctx);
             return;
         }
-        self.navigation_window(ctx);
-        self.plugins.window(ctx);
+        self.settings_window(ctx);
         if std::mem::take(&mut self.plugins.language_changed) {
             self.idle_server = None;
             if self.plugins.last_task
@@ -293,6 +321,10 @@ impl Ide {
                 self.analyze()
             }
         }
+        if self.settings.open || modal {
+            return;
+        }
+        self.navigation_window(ctx);
         if let Some((path, old, items)) = &self.completions {
             let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
             Window::new("Completions").show(ctx, |ui| {
@@ -391,7 +423,7 @@ impl Ide {
         if self.docs.is_empty() {
             return;
         }
-        if self.rename_open || ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F6)) {
+        if self.rename_open {
             let focus = !self.rename_open || ui.memory(|m| m.focused().is_none());
             self.rename_open = true;
             ui.horizontal(|ui| {
@@ -893,11 +925,24 @@ impl Ide {
                                 ui.output_mut(|o| o.copied_text = self.log.clone())
                             }
                             if let Some(t) = &mut self.task {
-                                if tool(ui, Icon::Stop, "Stop    Ctrl+F2", false).clicked() {
+                                if tool(
+                                    ui,
+                                    Icon::Stop,
+                                    &self.settings.values.hint("Stop", "Ctrl+F2"),
+                                    false,
+                                )
+                                .clicked()
+                                {
                                     t.stop()
                                 }
                             } else if !self.last.is_empty()
-                                && tool(ui, Icon::Refresh, "Repeat    Shift+F10", false).clicked()
+                                && tool(
+                                    ui,
+                                    Icon::Refresh,
+                                    &self.settings.values.hint("Repeat", "Shift+F10"),
+                                    false,
+                                )
+                                .clicked()
                             {
                                 self.launch(self.last.clone())
                             }
@@ -943,7 +988,7 @@ impl Ide {
                                     && self.task.is_none()
                                 {
                                     ui.label(
-                                        RichText::new("Build with Ctrl+F9 to see compiler output.")
+                                        RichText::new("Build the project to see compiler output.")
                                             .color(muted(ui)),
                                     );
                                 }
@@ -1037,8 +1082,10 @@ impl Ide {
                         self.toggle_terminal()
                     }
                     self.cargo_open = true;
-                    self.side = 0;
-                    self.tree = ui.ctx().screen_rect().width() >= 1020.;
+                    if self.side != 4 {
+                        self.side = 0;
+                        self.tree = ui.ctx().screen_rect().width() >= 1020.;
+                    }
                 }
                 if ui.button("Keep restricted").clicked() {
                     self.confirm = false

@@ -3,6 +3,7 @@ mod chrome;
 mod editor;
 mod explorer;
 mod files;
+mod git;
 mod icons;
 mod lsp;
 mod navigation;
@@ -10,6 +11,7 @@ mod plugins;
 mod project;
 mod run;
 mod search;
+mod settings;
 mod terminal;
 mod ui;
 use eframe::egui::*;
@@ -70,6 +72,8 @@ struct Ide {
     root: PathBuf,
     files: Vec<PathBuf>,
     project: project::Project,
+    git: git::Git,
+    settings: settings::Settings,
     docs: Vec<Doc>,
     active: usize,
     history: Vec<(PathBuf, usize)>,
@@ -133,7 +137,10 @@ impl Ide {
                 .data_local_dir()
                 .join(&file)
         };
-        Self::restore_session(root, path, state_for(APP_NAME), Some(state_for("RustyIDE")))
+        let mut app =
+            Self::restore_session(root, path, state_for(APP_NAME), Some(state_for("RustyIDE")));
+        app.load_preferences();
+        app
     }
     #[cfg(test)]
     fn restore(root: PathBuf, path: PathBuf, state: PathBuf) -> Self {
@@ -158,6 +165,8 @@ impl Ide {
         let mut app = Self {
             files: scan(&root, &mut project.empty),
             project,
+            git: Default::default(),
+            settings: Default::default(),
             plugins: Default::default(),
             analyzer: String::new(),
             idle_server: None,

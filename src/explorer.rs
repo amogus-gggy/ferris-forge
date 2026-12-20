@@ -82,6 +82,7 @@ fn folder(
 }
 
 struct Tree<'a> {
+    badges: Option<&'a git::Git>,
     active: Option<&'a Path>,
     reveal: bool,
     collapse: bool,
@@ -152,7 +153,11 @@ impl Tree<'_> {
                         level + 1,
                         file_icon(p),
                         &p.file_name().unwrap_or_default().to_string_lossy(),
-                        "",
+                        &self
+                            .badges
+                            .and_then(|g| g.badge(p))
+                            .map(|c| c.to_string())
+                            .unwrap_or_default(),
                         selected,
                         None,
                     )
@@ -248,6 +253,8 @@ impl Ide {
                 0 => {
                     let target = self.project.reveal.take();
                     let mut tree = Tree {
+                        badges: (self.trusted && self.settings.values.git_badges)
+                            .then_some(&self.git),
                         command: None,
                         target: target.as_deref(),
                         menu: project::Menu {
@@ -330,7 +337,7 @@ impl Ide {
                 2 => self.search_panel(ui),
                 3 => self.structure(ui),
                 _ => {
-                    self.git_menu(ui);
+                    self.git_panel(ui);
                 }
             });
     }
@@ -447,10 +454,18 @@ impl Ide {
                 ui.label(self.match_counter());
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Previous").on_hover_text("Shift+F3").clicked() {
+                if ui
+                    .button("Previous")
+                    .on_hover_text(self.settings.values.key("Shift+F3"))
+                    .clicked()
+                {
                     self.next_match(true, false)
                 }
-                if ui.button("Next").on_hover_text("F3").clicked() {
+                if ui
+                    .button("Next")
+                    .on_hover_text(self.settings.values.key("F3"))
+                    .clicked()
+                {
                     self.next_match(false, false)
                 }
                 if ui.button("Clear").clicked() {

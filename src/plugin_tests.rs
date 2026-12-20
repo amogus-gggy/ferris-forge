@@ -168,12 +168,12 @@ fn python_tools() {
             },
             |ctx| {
                 CentralPanel::default().show(ctx, |ui| ide.code_view(ui));
-                ide.plugins.window(ctx);
+                ide.settings_window(ctx);
             },
         );
         ide.plugins.cache.as_ref().unwrap().4.clone()
     };
-    ide.plugins.visible = true;
+    ide.settings.begin(4);
     let first = frame(&mut ide);
     assert!(Arc::ptr_eq(&first, &frame(&mut ide)));
     assert!(first.job.sections.len() > 3);

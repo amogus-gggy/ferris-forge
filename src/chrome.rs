@@ -280,25 +280,28 @@ impl Ide {
         }
     }
     fn file_menu(&mut self, ui: &mut Ui) {
-        if action(ui, "Open folder…", "Ctrl+Shift+O") {
+        if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {
             self.pick_folder()
         }
-        if action(ui, "Open file…", "Ctrl+O") {
+        if action(ui, "Open file…", self.settings.values.key("Ctrl+O")) {
             self.pick_file()
         }
-        if action(ui, "Save all", "Ctrl+S") {
+        if action(ui, "Save all", self.settings.values.key("Ctrl+S")) {
             self.save_all();
         }
         ui.separator();
-        if action(ui, "Project", "Alt+1") {
+        if action(ui, "Project", self.settings.values.key("Alt+1")) {
             self.tree = true;
             self.side = 0
         }
-        if action(ui, "Find", "Ctrl+F") {
+        if action(ui, "Find", self.settings.values.key("Ctrl+F")) {
             self.show_find()
         }
-        if action(ui, "Terminal", "Alt+F12") {
+        if action(ui, "Terminal", self.settings.values.key("Alt+F12")) {
             self.toggle_terminal()
+        }
+        if action(ui, "Settings…", self.settings.values.key("Ctrl+Alt+S")) {
+            self.settings.begin(0)
         }
         if action(ui, "Tasks", "") {
             self.cargo_open = true;
@@ -312,7 +315,7 @@ impl Ide {
     }
     pub fn show_plugins(&mut self) {
         self.plugins.refresh();
-        self.plugins.visible = true;
+        self.settings.begin(4);
     }
     pub fn show_find(&mut self) {
         self.matches.hidden = false;
@@ -355,7 +358,12 @@ impl Ide {
             ui.add_space(3.);
             if ui
                 .add_enabled_ui(!self.history.is_empty(), |ui| {
-                    tool(ui, Icon::Back, "Back    Ctrl+Alt+Left", false)
+                    tool(
+                        ui,
+                        Icon::Back,
+                        &self.settings.values.hint("Back", "Ctrl+Alt+Left"),
+                        false,
+                    )
                 })
                 .inner
                 .clicked()
@@ -364,7 +372,12 @@ impl Ide {
             }
             if ui
                 .add_enabled_ui(!self.forward.is_empty(), |ui| {
-                    tool(ui, Icon::Forward, "Forward    Ctrl+Alt+Right", false)
+                    tool(
+                        ui,
+                        Icon::Forward,
+                        &self.settings.values.hint("Forward", "Ctrl+Alt+Right"),
+                        false,
+                    )
                 })
                 .inner
                 .clicked()
@@ -416,11 +429,11 @@ impl Ide {
             ink(ui),
         );
         popup(ui, &res.on_hover_text(display_path(&self.root)), |ui| {
-            if action(ui, "Show in Project", "Alt+1") {
+            if action(ui, "Show in Project", self.settings.values.key("Alt+1")) {
                 self.side = 0;
                 self.tree = true
             }
-            if action(ui, "Open folder…", "Ctrl+Shift+O") {
+            if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {
                 self.pick_folder()
             }
             if action(ui, "Copy project path", "") {
@@ -454,7 +467,9 @@ impl Ide {
                     Icon::Down,
                     ink(ui),
                 );
-                popup(ui, &button, |ui| self.git_menu(ui));
+                if button.clicked() {
+                    self.open_git(2)
+                }
             }
         }
         let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
@@ -463,22 +478,24 @@ impl Ide {
                 window_buttons(ui, max);
             }
             ui.add_space(6.);
-            let settings = tool(ui, Icon::Settings, "Settings and plugins", false);
-            popup(ui, &settings, |ui| {
-                ui.spacing_mut().item_spacing.y = 9.;
-                ui.label(RichText::new("Appearance").font(heading()));
-                if action(ui, "Plugins…", "") {
-                    self.show_plugins();
-                }
-                ui.checkbox(&mut self.light, "Light theme");
-                ui.label("Editor and terminal font size");
-                ui.add(
-                    Slider::new(&mut self.zoom, 10.0..=30.)
-                        .integer()
-                        .suffix(" px"),
-                );
-            });
-            if tool(ui, Icon::Search, "Find    Ctrl+F", false).clicked() {
+            if tool(
+                ui,
+                Icon::Settings,
+                &self.settings.values.hint("Settings", "Ctrl+Alt+S"),
+                self.settings.open,
+            )
+            .clicked()
+            {
+                self.settings.begin(0);
+            }
+            if tool(
+                ui,
+                Icon::Search,
+                &self.settings.values.hint("Find", "Ctrl+F"),
+                false,
+            )
+            .clicked()
+            {
                 self.show_find()
             }
             if wide {
@@ -519,12 +536,21 @@ impl Ide {
                 if actions.is_empty() && action(ui, "Plugins…", "") {
                     self.show_plugins()
                 }
-                if !self.last.is_empty() && action(ui, "Repeat", "Shift+F10") {
+                if !self.last.is_empty()
+                    && action(ui, "Repeat", self.settings.values.key("Shift+F10"))
+                {
                     self.launch(self.last.clone())
                 }
             });
             if let Some(t) = &mut self.task {
-                if tool(ui, Icon::Stop, "Stop    Ctrl+F2", false).clicked() {
+                if tool(
+                    ui,
+                    Icon::Stop,
+                    &self.settings.values.hint("Stop", "Ctrl+F2"),
+                    false,
+                )
+                .clicked()
+                {
                     t.stop()
                 }
             } else if tool(ui, Icon::Run, title, false).clicked() {
@@ -534,7 +560,15 @@ impl Ide {
                     self.plugin_command(selected)
                 }
             }
-            if medium && tool(ui, Icon::Build, "Build    Ctrl+F9", false).clicked() {
+            if medium
+                && tool(
+                    ui,
+                    Icon::Build,
+                    &self.settings.values.hint("Build", "Ctrl+F9"),
+                    false,
+                )
+                .clicked()
+            {
                 if actions.len() > 1 {
                     self.plugin_command(1)
                 } else {
@@ -625,18 +659,6 @@ impl Ide {
             }
         });
     }
-    pub fn git_menu(&mut self, ui: &mut Ui) {
-        for (label, cmd) in [
-            ("Changes", "git status --short --branch"),
-            ("Working tree", "git diff --no-ext-diff"),
-            ("Staged", "git diff --cached --no-ext-diff"),
-        ] {
-            if action(ui, label, "") {
-                self.exec(cmd)
-            }
-        }
-    }
-
     fn status_bar(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
         let color = tone(ui, 0xa5adb9, 0x505c6d);
@@ -779,25 +801,35 @@ impl Ide {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.;
                 for (n, icon, label) in [
-                    (0, Icon::Folder, "Project    Alt+1"),
-                    (3, Icon::Outline, "Structure"),
-                    (2, Icon::Search, "Find    Ctrl+F"),
+                    (
+                        0,
+                        Icon::Folder,
+                        self.settings.values.hint("Project", "Alt+1"),
+                    ),
+                    (3, Icon::Outline, "Structure".into()),
+                    (2, Icon::Search, self.settings.values.hint("Find", "Ctrl+F")),
                 ] {
-                    if tool(ui, icon, label, self.tree && self.side == n).clicked() {
+                    if tool(ui, icon, &label, self.tree && self.side == n).clicked() {
                         self.tree = !self.tree || self.side != n;
                         self.side = n;
                         self.focus_find = n == 2
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    if tool(ui, Icon::Branch, "Git", self.tree && self.side == 4).clicked() {
-                        self.tree = !self.tree || self.side != 4;
-                        self.side = 4
+                    if tool(
+                        ui,
+                        Icon::Branch,
+                        &self.settings.values.hint("Git", "Alt+9"),
+                        self.tree && self.side == 4,
+                    )
+                    .clicked()
+                    {
+                        self.toggle_git()
                     }
                     if tool(
                         ui,
                         Icon::Terminal,
-                        "Terminal    Alt+F12",
+                        &self.settings.values.hint("Terminal", "Alt+F12"),
                         self.bottom && self.terminal_view,
                     )
                     .clicked()
@@ -846,15 +878,30 @@ impl Ide {
     pub fn panels(&mut self, ctx: &Context) {
         let w = ctx.available_rect().width();
         let frame = panel_frame(ctx);
-        let cargo = self.cargo_open && (ctx.screen_rect().width() >= 1020. || !self.tree);
+        let git = self.tree && self.side == 4;
+        let cargo = !git && self.cargo_open && (ctx.screen_rect().width() >= 1020. || !self.tree);
         if self.tree {
             let max = (w - if cargo { 730. } else { 460. }).clamp(185., w.max(370.) * 0.5);
-            SidePanel::left("side")
+            SidePanel::left(if git { "version-control" } else { "side" })
                 .show_separator_line(false)
-                .default_width((w * 0.202).clamp(222., 365.))
-                .width_range(185.0..=max)
+                .default_width(if git {
+                    320.
+                } else {
+                    (w * 0.202).clamp(222., 365.)
+                })
+                .width_range(if git {
+                    285. ..=(w * 0.6).max(300.)
+                } else {
+                    185.0..=max
+                })
                 .frame(frame)
-                .show(ctx, |ui| self.sidebar(ui, self.side));
+                .show(ctx, |ui| {
+                    if git {
+                        self.git_panel(ui)
+                    } else {
+                        self.sidebar(ui, self.side)
+                    }
+                });
         }
         if cargo {
             let available = ctx.available_rect().width();
@@ -865,9 +912,13 @@ impl Ide {
                 .frame(frame)
                 .show(ctx, |ui| self.sidebar(ui, 1));
         }
-        CentralPanel::default()
-            .frame(frame)
-            .show(ctx, |ui| self.editor(ui));
+        CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if git && self.git.view.is_some() {
+                self.git_diff(ui)
+            } else {
+                self.editor(ui)
+            }
+        });
     }
 }
 
