@@ -147,7 +147,7 @@ impl Ide {
         let shell_focused = self.bottom
             && self.terminal_view
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let enabled = !self.confirm && !shell_focused;
+        let enabled = !self.confirm && !self.project.busy() && !shell_focused;
         let hot = |mods, key| enabled && ctx.input_mut(|i| i.consume_key(mods, key));
         if hot(Modifiers::CTRL | Modifiers::SHIFT, Key::O) {
             self.pick_folder()
@@ -258,6 +258,17 @@ impl Ide {
         self.panels(ctx);
         if self.confirm {
             self.trust_dialog(ctx);
+            if !self.confirm {
+                if let Some((path, action)) = self.project.after_trust.take() {
+                    if self.trusted {
+                        self.project_action(path, action, ctx)
+                    }
+                }
+            }
+            return;
+        }
+        if self.project.busy() {
+            self.project_dialog(ctx);
             return;
         }
         self.navigation_window(ctx);
@@ -1015,7 +1026,10 @@ impl Ide {
                     self.analyze();
                     let was_visible = self.bottom;
                     let shell = was_visible && self.terminal_view;
-                    if self.cargo().is_some() && self.root.join("Cargo.toml").is_file() {
+                    if self.project.after_trust.is_none()
+                        && self.cargo().is_some()
+                        && self.root.join("Cargo.toml").is_file()
+                    {
                         self.exec("cargo metadata --no-deps --format-version 1");
                     }
                     self.bottom = was_visible;

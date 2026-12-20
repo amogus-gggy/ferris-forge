@@ -1,3 +1,5 @@
+#[path = "../../rust_literals.rs"]
+mod rust_literals;
 use forge_plugin::*;
 use std::sync::LazyLock;
 export!(
@@ -22,13 +24,13 @@ export!(
 );
 fn highlight(_: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
     static TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-        r##"//[^\n]*|(?s:/\*.*?\*/)|#!?\[[^\n\]]*\]|r#"(?s:.*?)"#|b?"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|'[\p{XID_Start}_]\w*|\b[0-9][\w]*(?:\.\d+)?|[\p{XID_Start}_]\w*!?"##
-    ).unwrap()
+        rust_literals::lexer(
+            r"#!?\[[^\n\]]*\]|'[\p{XID_Start}_]\w*|\b[0-9][\w]*(?:\.\d+)?|[\p{XID_Start}_]\w*!?",
+        )
     });
     let mut decl = false;
-    for m in TOKENS.find_iter(s) {
-        let word = m.as_str();
+    for (start, word) in rust_literals::tokens(&TOKENS, s) {
+        let end = start + word.len();
         let color = match word {
             "Self" | "Some" | "None" | "Ok" | "Err" => SYMBOL,
             "as" | "async" | "await" | "break" | "const" | "continue" | "crate" | "dyn"
@@ -43,12 +45,12 @@ fn highlight(_: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
             _ if word.contains('"') || word.ends_with('\'') => STRING,
             _ if word.starts_with('\'') || word.ends_with('!') => SYMBOL,
             _ if word.as_bytes()[0].is_ascii_digit() => NUMBER,
-            _ if decl || s[m.end()..].starts_with('(') => FUNCTION,
+            _ if decl || s[end..].starts_with('(') => FUNCTION,
             _ => 0,
         };
         decl = word == "fn";
         if color != 0 {
-            emit(m.start(), m.end(), color)
+            emit(start, end, color)
         }
     }
 }

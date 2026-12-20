@@ -1,3 +1,5 @@
+#[path = "../../rust_literals.rs"]
+mod rust_literals;
 use forge_plugin::*;
 use std::sync::LazyLock;
 export!(
@@ -13,15 +15,11 @@ fn highlight(ext: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
         regex::Regex::new(
         r##"#[^\n]*|"""(?s:.*?)"""|'''(?s:.*?)'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[(){}\[\]]"##).unwrap()
     });
-    let tokens = if matches!(ext, "py" | "pyi" | "pyw" | "toml") {
-        &*PY
-    } else {
-        &*C
-    };
+    static RUST: LazyLock<regex::Regex> = LazyLock::new(|| rust_literals::lexer(r"[(){}\[\]]"));
     let mut stack = Vec::new();
-    for m in tokens.find_iter(s) {
+    let mut bracket = |start: usize, word: &str| {
         let depth = stack.len();
-        let level = match m.as_str() {
+        let level = match word {
             "(" => {
                 stack.push(")");
                 depth
@@ -38,8 +36,22 @@ fn highlight(ext: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
                 stack.pop();
                 depth - 1
             }
-            _ => continue,
+            _ => return,
         };
-        emit(m.start(), m.end(), BRACKET + (level % 6) as u32);
+        emit(start, start + 1, BRACKET + (level % 6) as u32);
+    };
+    if ext.eq_ignore_ascii_case("rs") {
+        for (start, token) in rust_literals::tokens(&RUST, s) {
+            bracket(start, token)
+        }
+    } else {
+        let tokens = if matches!(ext, "py" | "pyi" | "pyw" | "toml") {
+            &*PY
+        } else {
+            &*C
+        };
+        for m in tokens.find_iter(s) {
+            bracket(m.start(), m.as_str())
+        }
     }
 }

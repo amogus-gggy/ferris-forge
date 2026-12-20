@@ -297,6 +297,19 @@ impl Ide {
             self.confirm = true
         }
     }
+    pub fn shell_here(&mut self, dir: &Path) -> std::io::Result<()> {
+        if !self.trusted {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let mut terminal =
+            Terminal::start(dir).map_err(|e| std::io::Error::other(e.to_string()))?;
+        terminal.focus = true;
+        self.terminal = Some(terminal);
+        self.bottom = true;
+        self.terminal_view = true;
+        self.focus_edit = false;
+        Ok(())
+    }
     fn start_shell(&mut self) {
         if !self.trusted {
             self.confirm = true;

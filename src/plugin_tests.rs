@@ -66,6 +66,46 @@ fn hot_plugins() {
 
 #[test]
 #[ignore = "requires workspace libraries"]
+fn rust_raw_strings_stop_at_their_own_delimiter() {
+    use forge_plugin::{BRACKET, FUNCTION, KEYWORD, STRING};
+    let tmp = tempfile::tempdir().unwrap();
+    let rust = install(tmp.path(), "rust");
+    let rainbow = install(tmp.path(), "rainbow_brackets");
+    let mut plugins = Plugins::start(tmp.path().into());
+    plugins.change(&rust, true);
+    plugins.change(&rainbow, true);
+    let source = include_str!("chrome.rs");
+    let spans = plugins.spans("rs", source);
+    let literal = r###"r"\\?\""###;
+    let start = source.find(literal).unwrap();
+    assert!(spans.contains(&(start, start + literal.len(), STRING)));
+    let next = source.find("pub fn text_at").unwrap();
+    assert!(spans.contains(&(next, next + 3, KEYWORD)));
+    assert!(spans.contains(&(next + 7, next + 14, FUNCTION)));
+    let end = start + literal.len();
+    assert!(spans.iter().any(|&(a, _, c)| a == end && c >= BRACKET));
+    for raw in [
+        literal,
+        r####"r###"{"## [ 🦀
+) }"###"####,
+        r###"br#"("]"#"###,
+        r###"cr"\""###,
+        r###""escaped \"()\" and \\""###,
+    ] {
+        let code = format!("let s = {raw}; fn ok() {{}}");
+        let spans = plugins.spans("rs", &code);
+        assert!(spans.contains(&(8, 8 + raw.len(), STRING)), "{raw}");
+        let brackets: String = spans
+            .iter()
+            .filter(|(_, _, c)| *c >= BRACKET)
+            .map(|(a, b, _)| &code[*a..*b])
+            .collect();
+        assert_eq!(brackets, "(){}", "{raw}");
+    }
+}
+
+#[test]
+#[ignore = "requires workspace libraries"]
 fn rust_activation_and_external_location_links() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

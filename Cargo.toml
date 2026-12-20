@@ -25,6 +25,7 @@ similar = "2"
 kill_tree = "0.2"
 portable-pty = "0.9"
 vt100 = "0.16"
+trash = "5.4.2"
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "22.1", default-features = false, features = ["dx12"] }

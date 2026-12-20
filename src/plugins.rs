@@ -77,6 +77,9 @@ pub struct Plugins {
     pub language_changed: bool,
 }
 impl Plugins {
+    pub fn has_language(&self, id: &str) -> bool {
+        self.loaded.values().any(|p| p.info.language == id)
+    }
     pub fn start(dir: PathBuf) -> Self {
         let mut p = Self {
             dir,

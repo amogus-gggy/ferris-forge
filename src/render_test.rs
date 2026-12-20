@@ -33,6 +33,7 @@ fn render_workspace() {
         (680, 500, "small"),
         (1280, 820, "tabs"),
         (1280, 820, "empty"),
+        (1280, 820, "project-menu"),
     ] {
         if variant == "search" {
             ide.side = 2;
@@ -76,6 +77,9 @@ fn render_workspace() {
                 ide.open(root.join(file), 0)
             }
         }
+        if variant == "project-menu" {
+            ide.open(root.join("src/chrome.rs"), 146);
+        }
         if variant == "empty" {
             ide.docs.clear();
             ide.active = 0;
@@ -87,18 +91,49 @@ fn render_workspace() {
             pixels_per_point: 1.,
         };
         let mut output = FullOutput::default();
-        for _ in 0..4 {
-            let input = RawInput {
+        for frame in 0..if variant == "project-menu" { 28 } else { 4 } {
+            let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
                     vec2(width as f32, height as f32),
                 )),
                 ..Default::default()
             };
+            if variant == "project-menu" && matches!(frame, 16 | 17) {
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t)
+                            if t.galley.text() == "chrome.rs"
+                                && t.pos.x < 225.
+                                && (90. ..height as f32 - 40.).contains(&t.pos.y) =>
+                        {
+                            Some(t.pos + t.galley.size() / 2.)
+                        }
+                        _ => None,
+                    })
+                    .expect("chrome.rs in project tree");
+                input.events = vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Secondary,
+                        pressed: frame == 16,
+                        modifiers: Modifiers::NONE,
+                    },
+                ];
+            }
             output = ctx.run(input, |ctx| ide.draw(ctx));
             for (id, data) in &output.textures_delta.set {
                 renderer.update_texture(&device, &queue, *id, data);
             }
+        }
+        if variant == "project-menu" {
+            assert!(output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Rename…")));
         }
         let jobs = ctx.tessellate(output.shapes, 1.);
         let size = wgpu::Extent3d {

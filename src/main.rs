@@ -7,6 +7,7 @@ mod icons;
 mod lsp;
 mod navigation;
 mod plugins;
+mod project;
 mod run;
 mod search;
 mod terminal;
@@ -68,6 +69,7 @@ struct Ide {
     idle_server: Option<(String, lsp::Server)>,
     root: PathBuf,
     files: Vec<PathBuf>,
+    project: project::Project,
     docs: Vec<Doc>,
     active: usize,
     history: Vec<(PathBuf, usize)>,
@@ -152,8 +154,10 @@ impl Ide {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let mut project = project::Project::default();
         let mut app = Self {
-            files: scan(&root),
+            files: scan(&root, &mut project.empty),
+            project,
             plugins: Default::default(),
             analyzer: String::new(),
             idle_server: None,

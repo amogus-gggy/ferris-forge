@@ -171,7 +171,16 @@ impl Ide {
             return;
         }
         let paths = if project {
-            self.files.clone()
+            self.files
+                .iter()
+                .filter(|p| {
+                    self.project
+                        .scope
+                        .as_ref()
+                        .is_none_or(|dir| p.starts_with(dir))
+                })
+                .cloned()
+                .collect()
         } else {
             self.docs
                 .get(self.active)
