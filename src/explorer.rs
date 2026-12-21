@@ -179,6 +179,7 @@ impl Tree<'_> {
 }
 impl Ide {
     pub fn sidebar(&mut self, ui: &mut Ui, side: usize) {
+        let root = self.root_path().to_path_buf();
         let mut collapse = false;
         let mut reveal = side == 0 && self.focus_edit;
         ui.spacing_mut().item_spacing.y = 0.;
@@ -247,7 +248,7 @@ impl Ide {
         });
         ui.add_space(5.);
         ScrollArea::vertical()
-            .id_salt(("side", &self.root, side))
+            .id_salt(("side", &root, side))
             .auto_shrink([false, false])
             .show(ui, |ui| match side {
                 0 => {
@@ -273,15 +274,15 @@ impl Ide {
                         .map(|p| (p.as_path(), false))
                         .chain(self.project.empty.iter().map(|p| (p.as_path(), true)))
                         .collect::<Vec<_>>();
-                    tree.show(ui, &self.root, &paths, 0);
+                    tree.show(ui, &root, &paths, 0);
                     let remaining = ui.clip_rect().bottom() - ui.cursor().top();
                     if remaining > 0. {
                         let (_, blank) = ui.allocate_exact_size(
                             vec2(ui.available_width(), remaining),
                             Sense::click(),
                         );
-                        if let Some(cmd) = tree.menu.show(&blank, &self.root, true, true) {
-                            tree.command = Some((self.root.clone(), cmd))
+                        if let Some(cmd) = tree.menu.show(&blank, &root, true, true) {
+                            tree.command = Some((root.clone(), cmd))
                         }
                     }
                     if let Some((path, cmd)) = tree.command {
@@ -416,7 +417,7 @@ impl Ide {
             ui.spacing_mut().item_spacing.y = 8.;
             if let Some(scope) = &self.project.scope {
                 let label = scope
-                    .strip_prefix(&self.root)
+                    .strip_prefix(self.root_path())
                     .unwrap_or(scope)
                     .display()
                     .to_string();
@@ -519,10 +520,13 @@ impl Ide {
     }
     fn cargo_panel(&mut self, ui: &mut Ui) {
         let targets = run::targets(&self.metadata);
-        let root = self.root.file_name().unwrap_or_default().to_string_lossy();
+        let Some(root_path) = self.root.clone() else {
+            return;
+        };
+        let root = root_path.file_name().unwrap_or_default().to_string_lossy();
         if folder(
             ui,
-            ui.make_persistent_id(("cargo", &self.root)),
+            ui.make_persistent_id(("cargo", &root_path)),
             0,
             Icon::Package,
             &root,
@@ -532,7 +536,7 @@ impl Ide {
             if targets.is_empty() {
                 let mut pick = None;
                 for p in self.files.iter().filter(|p| p.ends_with("Cargo.toml")) {
-                    let label = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy();
+                    let label = p.strip_prefix(&root_path).unwrap_or(p).to_string_lossy();
                     if row(ui, 1, Icon::Package, &label, "", false, None).clicked() {
                         pick = Some(p.clone())
                     }

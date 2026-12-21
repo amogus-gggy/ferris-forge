@@ -92,7 +92,7 @@ impl Ide {
     }
     pub fn source_index(&mut self, p: &Path) -> Option<usize> {
         let path = p.canonicalize().ok()?;
-        if path.starts_with(&self.root) {
+        if path.starts_with(self.root_path()) {
             return self.ensure(&path);
         }
         if !self.external_source(&path) {
@@ -153,7 +153,7 @@ impl Ide {
         if self.hits.len() == 1 && method != "references" && !method.starts_with("callHierarchy/") {
             let hit = self.hits[0].clone();
             if method == "peek" {
-                if !hit.0.starts_with(&self.root) && !self.external_source(&hit.0) {
+                if !hit.0.starts_with(self.root_path()) && !self.external_source(&hit.0) {
                     return;
                 }
                 let source = self
@@ -234,7 +234,7 @@ impl Ide {
             } else {
                 for path in &self.files {
                     let name = path
-                        .strip_prefix(&self.root)
+                        .strip_prefix(self.root_path())
                         .unwrap_or(path)
                         .to_string_lossy();
                     if name.to_lowercase().contains(&query) {

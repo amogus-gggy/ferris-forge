@@ -318,7 +318,7 @@ impl Ide {
                         for (i, d) in self.docs.iter().enumerate() {
                             let name = d
                                 .path
-                                .strip_prefix(&self.root)
+                                .strip_prefix(self.root_path())
                                 .unwrap_or(&d.path)
                                 .to_string_lossy();
                             if ui

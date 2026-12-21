@@ -28,10 +28,7 @@ use std::{
 const APP_NAME: &str = "Ferris Forge";
 
 fn main() -> eframe::Result<()> {
-    let path = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap());
+    let path = std::env::args_os().nth(1).map(PathBuf::from);
     eframe::run_native(
         APP_NAME,
         eframe::NativeOptions {
@@ -53,6 +50,12 @@ fn main() -> eframe::Result<()> {
         }),
     )
 }
+fn data_dir() -> PathBuf {
+    directories::ProjectDirs::from("dev", APP_NAME, APP_NAME)
+        .expect("No local application data directory")
+        .data_local_dir()
+        .to_path_buf()
+}
 fn command(tool: &str, root: &Path) -> Command {
     let mut c = Command::new(tool);
     #[cfg(windows)]
@@ -63,13 +66,26 @@ fn command(tool: &str, root: &Path) -> Command {
     c.current_dir(root).env("CARGO_BUILD_JOBS", "1");
     c
 }
+fn load_recents(path: &Path) -> Vec<PathBuf> {
+    fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<PathBuf>>(&b).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.is_dir() || p.is_file())
+        .take(8)
+        .collect()
+}
 type Change = (PathBuf, String, String);
 type Location = (PathBuf, usize, usize, String);
 struct Ide {
     plugins: plugins::Plugins,
     analyzer: String,
     idle_server: Option<(String, lsp::Server)>,
-    root: PathBuf,
+    root: Option<PathBuf>,
+    close_requested: bool,
+    recent_path: PathBuf,
+    recents: Vec<PathBuf>,
     files: Vec<PathBuf>,
     project: project::Project,
     git: git::Git,
@@ -120,7 +136,13 @@ struct Ide {
     case: bool,
 }
 impl Ide {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: Option<PathBuf>) -> Self {
+        Self::new_in(path, data_dir())
+    }
+    fn new_in(path: Option<PathBuf>, dir: PathBuf) -> Self {
+        let Some(path) = path else {
+            return Self::start(dir);
+        };
         use std::hash::{Hash, Hasher};
         let path = path.canonicalize().unwrap_or(path);
         let root = if path.is_file() {
@@ -131,49 +153,56 @@ impl Ide {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         root.hash(&mut h);
         let file = format!("{:x}.json", h.finish());
-        let state_for = |name: &str| {
-            directories::ProjectDirs::from("dev", name, name)
-                .expect("No local application data directory")
-                .data_local_dir()
-                .join(&file)
-        };
-        let mut app =
-            Self::restore_session(root, path, state_for(APP_NAME), Some(state_for("RustyIDE")));
+        let legacy = directories::ProjectDirs::from("dev", "RustyIDE", "RustyIDE")
+            .expect("No local application data directory")
+            .data_local_dir()
+            .join(&file);
+        let mut app = Self::restore_session(root, path, dir.join(file), Some(legacy));
+        app.load_preferences();
+        app.remember_recent();
+        app
+    }
+    fn start(dir: PathBuf) -> Self {
+        let recent_path = dir.join("recent.json");
+        let recents = load_recents(&recent_path);
+        let mut app = Self::base(
+            None,
+            dir.join("start.json"),
+            recent_path,
+            recents,
+            &Value::Null,
+        );
         app.load_preferences();
         app
     }
-    #[cfg(test)]
-    fn restore(root: PathBuf, path: PathBuf, state: PathBuf) -> Self {
-        Self::restore_session(root, path, state, None)
-    }
-    fn restore_session(
-        root: PathBuf,
-        path: PathBuf,
+    fn base(
+        root: Option<PathBuf>,
         state: PathBuf,
-        legacy: Option<PathBuf>,
+        recent_path: PathBuf,
+        recents: Vec<PathBuf>,
+        saved: &Value,
     ) -> Self {
-        // Read the old workspace once. All future writes go to the new data directory.
-        let saved: Value = fs::read(&state)
-            .or_else(|err| match legacy {
-                Some(old) if err.kind() == std::io::ErrorKind::NotFound => fs::read(old),
-                _ => Err(err),
-            })
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
         let mut project = project::Project::default();
-        let mut app = Self {
-            files: scan(&root, &mut project.empty),
+        let files = root
+            .as_deref()
+            .map(|root| scan(root, &mut project.empty))
+            .unwrap_or_default();
+        let branch = root.as_deref().and_then(read_branch);
+        Self {
+            files,
             project,
             git: Default::default(),
             settings: Default::default(),
             plugins: Default::default(),
             analyzer: String::new(),
             idle_server: None,
-            branch: read_branch(&root),
+            branch,
             run_choice: saved["command"].as_u64().unwrap_or(0).min(6) as usize,
             forward: vec![],
             root,
+            close_requested: false,
+            recent_path,
+            recents,
             docs: vec![],
             active: 0,
             history: vec![],
@@ -215,7 +244,33 @@ impl Ide {
             focus_edit: false,
             regex: false,
             case: false,
-        };
+        }
+    }
+    #[cfg(test)]
+    fn restore(root: PathBuf, path: PathBuf, state: PathBuf) -> Self {
+        Self::restore_session(root, path, state, None)
+    }
+    fn restore_session(
+        root: PathBuf,
+        path: PathBuf,
+        state: PathBuf,
+        legacy: Option<PathBuf>,
+    ) -> Self {
+        // Read the old workspace once. All future writes go to the new data directory.
+        let saved: Value = fs::read(&state)
+            .or_else(|err| match legacy {
+                Some(old) if err.kind() == std::io::ErrorKind::NotFound => fs::read(old),
+                _ => Err(err),
+            })
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let recent_path = state
+            .parent()
+            .map(|p| p.join("recent.json"))
+            .unwrap_or_else(|| PathBuf::from("recent.json"));
+        let recents = load_recents(&recent_path);
+        let mut app = Self::base(Some(root), state, recent_path, recents, &saved);
         for tab in saved["tabs"].as_array().into_iter().flatten() {
             if let Some(p) = tab["path"].as_str() {
                 if let Some(i) = app.ensure(Path::new(p)) {
@@ -237,16 +292,73 @@ impl Ide {
         }
         if path.is_file() {
             app.open(path, 0)
-        } else if app.docs.is_empty() && app.root.join("Cargo.toml").exists() {
-            app.open(app.root.join("Cargo.toml"), 0)
+        } else if let Some(p) = app
+            .root
+            .as_ref()
+            .map(|root| root.join("Cargo.toml"))
+            .filter(|p| p.exists())
+        {
+            if app.docs.is_empty() {
+                app.open(p, 0)
+            }
         }
         app
     }
+    fn root_path(&self) -> &Path {
+        self.root.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+    fn remember_recent(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.recents.retain(|p| p != &root);
+        self.recents.insert(0, root);
+        self.recents.truncate(8);
+        if let Err(e) = self.save_recents() {
+            self.status = format!("Recent projects write failed: {e}")
+        }
+    }
+    fn save_recents(&self) -> std::io::Result<()> {
+        let data = serde_json::to_vec(&self.recents).map_err(std::io::Error::other)?;
+        if let Some(parent) = self.recent_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        atomic(&self.recent_path, &data)
+    }
+    fn open_project(&mut self, p: PathBuf) {
+        self.persist();
+        let dir = self
+            .recent_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(data_dir);
+        let mut next = Self::new_in(Some(p), dir);
+        next.plugins = std::mem::take(&mut self.plugins);
+        next.plugins.last_task = false;
+        next.plugins.test.clear();
+        *self = next;
+    }
+    fn open_recent(&mut self, p: PathBuf) {
+        if p.exists() {
+            self.open_project(p)
+        } else {
+            self.recents.retain(|recent| recent != &p);
+            if let Err(e) = self.save_recents() {
+                self.status = format!("Recent projects write failed: {e}")
+            } else {
+                self.status = format!("Project not found: {}", chrome::display_path(&p))
+            }
+        }
+    }
+    pub fn close_project(&mut self) {
+        self.close_requested = true;
+    }
     fn snapshot(&self) -> Value {
+        let root = self.root_path();
         let tabs = self
             .docs
             .iter()
-            .filter(|d| d.path.starts_with(&self.root))
+            .filter(|d| d.path.starts_with(root))
             .map(|d| {
                 json!({
                     "path":d.path,
@@ -259,6 +371,9 @@ impl Ide {
         json!({"command":self.run_choice,"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
     }
     fn persist(&mut self) {
+        if self.root.is_none() {
+            return;
+        }
         if let Err(e) = fs::create_dir_all(self.state.parent().unwrap())
             .and_then(|_| atomic(&self.state, self.snapshot().to_string().as_bytes()))
         {
@@ -267,7 +382,8 @@ impl Ide {
     }
     fn ensure(&mut self, p: &Path) -> Option<usize> {
         let p = p.canonicalize().ok()?;
-        if !p.starts_with(&self.root) {
+        let inside = p.starts_with(self.root_path());
+        if !inside {
             self.status = "Outside workspace".into();
             return None;
         }
@@ -371,13 +487,17 @@ impl Ide {
         {
             return;
         }
+        let Some(root) = self.root.clone() else {
+            self.status = "Open a project first".into();
+            return;
+        };
         self.terminal_view = false;
         self.bottom = true;
         self.log.clear();
         self.hits.clear();
         self.plugins.last_task = plugin;
         self.last = args;
-        match run::Task::start(&self.root, &self.last) {
+        match run::Task::start(&root, &self.last) {
             Ok(t) => {
                 self.task = Some(t);
                 self.status = "Running".into()
@@ -425,6 +545,9 @@ impl Ide {
         if !self.trusted {
             return;
         }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         self.ready = false;
         self.pending = None;
         self.server = None;
@@ -440,7 +563,7 @@ impl Ide {
         if config.server.is_empty() {
             return;
         }
-        match lsp::Server::start(&self.root, config, &self.plugins.dir) {
+        match lsp::Server::start(&root, config, &self.plugins.dir) {
             Ok(s) => self.server = Some(s),
             Err(e) => self.status = e.to_string(),
         }

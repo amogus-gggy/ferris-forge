@@ -36,7 +36,7 @@ cargo run --locked --example install_plugins -- --enable-rust
 cargo run --locked -- .
 ```
 
-To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. For an optimized build, add `--release` before `--locked` to each Cargo command above. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
+To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. Launching with no path argument opens the start screen, with recent projects and options to open a folder or file, and **Close project** from the project menu returns to it. For an optimized build, add `--release` before `--locked` to each Cargo command above. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
 ## Plugins
 
@@ -97,7 +97,7 @@ Open **Settings → Keymap** to search by command or combination. Select a short
 
 ## Local data and limits
 
-Tabs, preferences and unsaved drafts are stored in **plaintext** in the local application data directory. On Windows this is `%LOCALAPPDATA%\Ferris Forge\Ferris Forge\data`. On Linux it defaults to `~/.local/share/ferrisforge` and respects `XDG_DATA_HOME`. Reopen the same folder to recover a draft. Existing RustyIDE sessions are imported on first use without modifying the old files.
+Tabs, preferences, unsaved drafts and the recent-project list are stored in **plaintext** in the local application data directory. On Windows this is `%LOCALAPPDATA%\Ferris Forge\Ferris Forge\data`. On Linux it defaults to `~/.local/share/ferrisforge` and respects `XDG_DATA_HOME`. Reopen the same folder to recover a draft. Existing RustyIDE sessions are imported on first use without modifying the old files.
 
 This is an MVP. It supports one editor group, one running task and one shell session. Individual files are limited to 8 MiB. Invalid UTF-8 opens read-only. Each file is saved independently, so a multi-file save can partially succeed. Review refactoring previews before saving. There is no integrated debugger yet.
 

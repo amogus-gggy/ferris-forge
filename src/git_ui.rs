@@ -375,6 +375,7 @@ impl Ide {
                     }
                     return;
                 }
+                let root = self.root_path().to_path_buf();
                 let g = &mut self.git;
                 if !g.failure.is_empty() {
                     ui.add(
@@ -404,11 +405,11 @@ impl Ide {
                     ui.separator();
                     return;
                 }
-                if !self.root.join(".git").exists() {
+                if !root.join(".git").exists() {
                     ui.label("No Git repository at the project root.");
                     if ui.button("Initialize repository…").clicked() {
                         g.ask(
-                            format!("Run git init in {}?", chrome::display_path(&self.root)),
+                            format!("Run git init in {}?", chrome::display_path(&root)),
                             Job::command(&["init"]),
                         )
                     }
@@ -478,7 +479,7 @@ impl Ide {
                     next = Some(file_job(path, *staged, self.git.repo.head.is_empty()))
                 }
                 if ui.button("Open file").clicked() {
-                    open = Some(self.root.join(path))
+                    open = Some(self.root_path().join(path))
                 }
                 if ui.button("History").clicked() {
                     next = Some(Job::view(Target::History(path.clone())))

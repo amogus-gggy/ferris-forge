@@ -73,6 +73,18 @@ pub fn install_fonts(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 
+pub fn brand_texture(ctx: &Context) -> TextureHandle {
+    if let Some(texture) = ctx.data_mut(|data| data.get_temp::<TextureHandle>(Id::new("brand"))) {
+        return texture;
+    }
+    let icon = icons::app_icon();
+    let image =
+        ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    let texture = ctx.load_texture(APP_NAME, image, TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(Id::new("brand"), texture.clone()));
+    texture
+}
+
 pub const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
@@ -254,17 +266,9 @@ pub fn panel_frame(ctx: &Context) -> Frame {
 }
 
 impl Ide {
-    fn switch_project(&mut self, path: PathBuf) {
-        self.persist();
-        let mut next = Self::new(path);
-        next.plugins = std::mem::take(&mut self.plugins);
-        next.plugins.last_task = false;
-        next.plugins.test.clear();
-        *self = next;
-    }
     pub fn pick_folder(&mut self) {
         if let Some(p) = rfd::FileDialog::new().pick_folder() {
-            self.switch_project(p)
+            self.open_project(p)
         }
     }
     pub fn pick_file(&mut self) {
@@ -272,10 +276,10 @@ impl Ide {
             .pick_file()
             .and_then(|p| p.canonicalize().ok())
         {
-            if p.starts_with(&self.root) {
+            if self.root.as_deref().is_some_and(|root| p.starts_with(root)) {
                 self.open(p, 0)
             } else {
-                self.switch_project(p)
+                self.open_project(p)
             }
         }
     }
@@ -285,6 +289,9 @@ impl Ide {
         }
         if action(ui, "Open file…", self.settings.values.key("Ctrl+O")) {
             self.pick_file()
+        }
+        if self.root.is_some() && action(ui, "Close project", "") {
+            self.close_project()
         }
         if action(ui, "Save all", self.settings.values.key("Ctrl+S")) {
             self.save_all();
@@ -326,30 +333,17 @@ impl Ide {
     fn toolbar(&mut self, ui: &mut Ui) {
         let wide = ui.available_width() >= 1000.;
         let medium = ui.available_width() >= 800.;
-        let project = self
-            .root
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let project = root
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
         ui.spacing_mut().item_spacing.x = 4.;
         ui.add_space(8.);
-        let logo = ui
-            .ctx()
-            .data_mut(|data| data.get_temp::<TextureHandle>(Id::new("brand")));
-        let logo = logo.unwrap_or_else(|| {
-            let icon = icons::app_icon();
-            let image = ColorImage::from_rgba_unmultiplied(
-                [icon.width as usize, icon.height as usize],
-                &icon.rgba,
-            );
-            let texture = ui
-                .ctx()
-                .load_texture(APP_NAME, image, TextureOptions::LINEAR);
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(Id::new("brand"), texture.clone()));
-            texture
-        });
+        let logo = brand_texture(ui.ctx());
         ui.image((logo.id(), Vec2::splat(22.)))
             .on_hover_text(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")));
         let menu = tool(ui, Icon::Menu, "Main menu", false);
@@ -428,7 +422,7 @@ impl Ide {
             Icon::Down,
             ink(ui),
         );
-        popup(ui, &res.on_hover_text(display_path(&self.root)), |ui| {
+        popup(ui, &res.on_hover_text(display_path(&root)), |ui| {
             if action(ui, "Show in Project", self.settings.values.key("Alt+1")) {
                 self.side = 0;
                 self.tree = true
@@ -437,7 +431,10 @@ impl Ide {
                 self.pick_folder()
             }
             if action(ui, "Copy project path", "") {
-                ui.output_mut(|o| o.copied_text = display_path(&self.root))
+                ui.output_mut(|o| o.copied_text = display_path(&root))
+            }
+            if action(ui, "Close project", "") {
+                self.close_project()
             }
         });
         if wide {
@@ -698,8 +695,9 @@ impl Ide {
                     .circle_filled(rr.left_center() - vec2(9., 0.), 3., green(ui));
                 right = rr.left() - 28.;
             }
-            let mut crumbs = vec![self.root.file_name().unwrap_or_default().to_string_lossy()];
-            for part in d.path.strip_prefix(&self.root).unwrap_or(&d.path).iter() {
+            let root = self.root_path();
+            let mut crumbs = vec![root.file_name().unwrap_or_default().to_string_lossy()];
+            for part in d.path.strip_prefix(root).unwrap_or(&d.path).iter() {
                 crumbs.push(part.to_string_lossy())
             }
             let limit = r.width() * 0.48;
@@ -922,7 +920,7 @@ impl Ide {
     }
 }
 
-fn window_buttons(ui: &mut Ui, max: bool) {
+pub fn window_buttons(ui: &mut Ui, max: bool) {
     ui.spacing_mut().item_spacing.x = 0.;
     for (icon, cmd) in [
         (Icon::Close, ViewportCommand::Close),

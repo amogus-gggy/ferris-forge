@@ -37,6 +37,8 @@ fn render_workspace() {
         (1280, 820, "tabs"),
         (1280, 820, "empty"),
         (1280, 820, "project-menu"),
+        (1280, 820, "welcome"),
+        (680, 500, "welcome-small"),
     ] {
         if variant == "search" {
             ide.side = 2;
@@ -97,6 +99,10 @@ fn render_workspace() {
         if variant == "empty" {
             ide.docs.clear();
             ide.active = 0;
+        }
+        if variant.starts_with("welcome") {
+            ide = Ide::start(dir.path().to_path_buf());
+            ide.recents = vec![root.clone()];
         }
         ide.analyzer = ide.service_name().to_string();
         ide.light = variant == "light";

@@ -299,7 +299,8 @@ fn reveal(path: &Path) -> io::Result<()> {
 
 impl Ide {
     pub fn refresh_project(&mut self) {
-        self.files = scan(&self.root, &mut self.project.empty);
+        let root = self.root_path().to_path_buf();
+        self.files = scan(&root, &mut self.project.empty);
     }
     fn open_item(&mut self, path: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.path == path) {
@@ -311,7 +312,7 @@ impl Ide {
     pub fn project_action(&mut self, path: PathBuf, action: Action, ctx: &Context) {
         if let Err(e) = self.dispatch_project(path, action, ctx) {
             self.project.dialog = Some(Dialog {
-                path: self.root.clone(),
+                path: self.root_path().to_path_buf(),
                 action: Refresh,
                 title: "Project",
                 input: String::new(),
@@ -325,8 +326,10 @@ impl Ide {
             self.refresh_project();
             return Ok(());
         }
-        check_path(&self.root, &path)?;
-        if path == self.root && matches!(action, Move | Trash | Rename | Cut | Copy | Duplicate) {
+        check_path(self.root_path(), &path)?;
+        if path == self.root_path()
+            && matches!(action, Move | Trash | Rename | Cut | Copy | Duplicate)
+        {
             return Err(io::Error::other(
                 "The project root cannot be moved, copied or removed",
             ));
@@ -336,7 +339,7 @@ impl Ide {
             self.confirm = true;
             return Ok(());
         }
-        let relative = path.strip_prefix(&self.root).unwrap();
+        let relative = path.strip_prefix(self.root_path()).unwrap();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match action {
             Open => self.open_item(&path),
@@ -401,19 +404,19 @@ impl Ide {
             Cargo(sub) => {
                 let manifest = folder_of(&path)
                     .ancestors()
-                    .take_while(|p| p.starts_with(&self.root))
+                    .take_while(|p| p.starts_with(self.root_path()))
                     .map(|p| p.join("Cargo.toml"))
                     .find(|p| p.is_file())
                     .ok_or_else(|| {
                         io::Error::other("No Cargo.toml in this directory or its parents")
                     })?;
-                check_path(&self.root, &manifest)?;
+                check_path(self.root_path(), &manifest)?;
                 let mut args = vec![
                     "cargo".into(),
                     sub.into(),
                     "--manifest-path".into(),
                     manifest
-                        .strip_prefix(&self.root)
+                        .strip_prefix(self.root_path())
                         .unwrap()
                         .to_string_lossy()
                         .into_owned(),
@@ -462,16 +465,16 @@ impl Ide {
     }
 
     fn transfer(&mut self, source: &Path, dest: &Path, moving: bool) -> io::Result<()> {
-        if source == self.root || dest.starts_with(source) {
+        if source == self.root_path() || dest.starts_with(source) {
             return Err(io::Error::other(
                 "Choose a different destination outside the source",
             ));
         }
-        check_path(&self.root, source)?;
+        check_path(self.root_path(), source)?;
         let parent = dest
             .parent()
             .ok_or_else(|| io::Error::other("Invalid destination"))?;
-        check_path(&self.root, parent)?;
+        check_path(self.root_path(), parent)?;
         if dest.try_exists()? || dest.is_symlink() {
             return Err(io::Error::other(
                 "A file or directory with that name already exists",
@@ -539,7 +542,7 @@ impl Ide {
         if d.action == Refresh {
             return Ok(());
         }
-        check_path(&self.root, &d.path)?;
+        check_path(self.root_path(), &d.path)?;
         let name = d.input.trim();
         let p = &d.path;
         match d.action {
@@ -568,7 +571,7 @@ impl Ide {
                         "Enter a directory or . for the project root",
                     ));
                 }
-                let mut dir = self.root.clone();
+                let mut dir = self.root_path().to_path_buf();
                 for part in Path::new(name).components() {
                     match part {
                         Component::CurDir => (),
@@ -582,7 +585,7 @@ impl Ide {
                 self.transfer(p, &dir.join(p.file_name().unwrap()), true)?;
             }
             Trash => {
-                if p == &self.root
+                if p == self.root_path()
                     || self
                         .docs
                         .iter()
