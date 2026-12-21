@@ -333,6 +333,13 @@ impl Settings {
                 ui.weak("Unsaved edits are kept when another program changes the file.");
             }
             2 => self.keymap(ui),
+            3 if plugins.git().is_none() => {
+                ui.label("Enable the Git plugin and allow Git operations to use version control.");
+                if ui.button("Plugins…").clicked() {
+                    self.page = 4;
+                    plugins.refresh();
+                }
+            }
             3 => {
                 ui.checkbox(
                     &mut prefs.git_refresh,

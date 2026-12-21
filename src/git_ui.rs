@@ -9,21 +9,18 @@ fn status_color(ui: &Ui, c: char) -> Color32 {
     }
 }
 pub(super) fn file_job(path: &str, staged: bool, unborn: bool) -> Job {
-    if !staged {
-        Job::command(&["add", "--", path])
-    } else if unborn {
-        Job::command(&["rm", "--cached", "--", path])
+    let path = Some(path.to_owned());
+    Job::new(if staged {
+        Operation::Unstage(path, unborn)
     } else {
-        Job::command(&["restore", "--staged", "--", path])
-    }
+        Operation::Stage(path)
+    })
 }
 pub(super) fn hunk_job(view: &View, index: usize, staged: bool) -> Job {
-    let mut job = Job::command(&["apply", "--cached", "--whitespace=nowarn"]);
-    if staged {
-        job.args.push("--reverse".into())
+    Job {
+        op: Operation::Hunk(staged),
+        input: Some(view.patch(index)),
     }
-    job.input = Some(view.patch(index));
-    job
 }
 impl Git {
     fn changes(&mut self, ui: &mut Ui) -> Option<Job> {
@@ -56,15 +53,11 @@ impl Git {
                                 .add_enabled(count > 0, Button::new(title).frame(false))
                                 .clicked()
                             {
-                                next = Some(if staged {
-                                    if unborn {
-                                        Job::command(&["rm", "--cached", "-r", "--", "."])
-                                    } else {
-                                        Job::command(&["restore", "--staged", "--", "."])
-                                    }
+                                next = Some(Job::new(if staged {
+                                    Operation::Unstage(None, unborn)
                                 } else {
-                                    Job::command(&["add", "-A"])
-                                })
+                                    Operation::Stage(None)
+                                }))
                             }
                         });
                     });
@@ -175,11 +168,10 @@ impl Git {
                 )
                 .clicked()
             {
-                let mut job = Job::command(&["commit", "-F", "-"]);
+                let mut job = Job::new(Operation::Commit(self.amend));
                 job.input = Some(self.message.clone());
-                job.clear_message = true;
+
                 if self.amend {
-                    job.args.push("--amend".into());
                     self.ask(
                         format!("Replace the last commit on {}?", self.repo.branch),
                         job,
@@ -193,7 +185,7 @@ impl Git {
             }
         });
         if ui.small_button("Check staged whitespace").clicked() {
-            next = Some(Job::command(&["diff", "--cached", "--check"]))
+            next = Some(Job::new(Operation::Check))
         }
         next
     }
@@ -263,7 +255,7 @@ impl Git {
                 {
                     self.ask(
                         format!("Create and switch to {name}?"),
-                        Job::worktree(&["switch", "-c", name]),
+                        Job::new(Operation::Switch(name.into(), true)),
                     );
                 }
             });
@@ -281,7 +273,7 @@ impl Git {
                     } else if ui.button("Switch").clicked() {
                         self.ask(
                             format!("Switch to {name}?"),
-                            Job::worktree(&["switch", "--", &name]),
+                            Job::new(Operation::Switch(name.clone(), false)),
                         );
                     }
                 });
@@ -297,7 +289,7 @@ impl Git {
             ui.add_enabled_ui(!self.remote.is_empty(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Fetch").clicked() {
-                        next = Some(Job::command(&["fetch", "--", &self.remote]))
+                        next = Some(Job::new(Operation::Fetch(self.remote.clone())))
                     }
                     if ui.button("Pull…").clicked() {
                         self.ask(
@@ -305,13 +297,10 @@ impl Git {
                                 "Fast-forward {} from {}/{}?",
                                 self.repo.branch, self.remote, self.repo.branch
                             ),
-                            Job::worktree(&[
-                                "pull",
-                                "--ff-only",
-                                "--",
-                                &self.remote,
-                                &self.repo.branch,
-                            ]),
+                            Job::new(Operation::Pull(
+                                self.remote.clone(),
+                                self.repo.branch.clone(),
+                            )),
                         )
                     }
                     if ui.button("Push…").clicked() {
@@ -325,7 +314,7 @@ impl Git {
                 if ui.button("Stash tracked…").clicked() {
                     self.ask(
                         "Stash staged and unstaged tracked changes?".into(),
-                        Job::worktree(&["stash", "push", "-m", "Ferris Forge"]),
+                        Job::new(Operation::Stash),
                     )
                 }
             });
@@ -335,7 +324,7 @@ impl Git {
                     if ui.small_button(format!("Apply {id}")).clicked() {
                         self.ask(
                             format!("Apply {id} and keep the stash?"),
-                            Job::worktree(&["stash", "apply", id]),
+                            Job::new(Operation::ApplyStash(id.into())),
                         )
                     }
                 }
@@ -410,7 +399,7 @@ impl Ide {
                     if ui.button("Initialize repository…").clicked() {
                         g.ask(
                             format!("Run git init in {}?", chrome::display_path(&root)),
-                            Job::command(&["init"]),
+                            Job::new(Operation::Init),
                         )
                     }
                     return;
@@ -454,7 +443,8 @@ impl Ide {
             Target::File(p, true) => format!("{p}    HEAD  →  Index"),
             Target::File(p, false) => format!("{p}    Index  →  Working tree"),
             Target::Commit(c) => format!("Commit  {c}"),
-            Target::History(p) => format!("History  ·  {p}"),
+            Target::ProjectDiff(p) => format!("Diff · {p}"),
+            Target::ProjectHistory(p) | Target::History(p) => format!("History  ·  {p}"),
             Target::Blame(p) => format!("Blame  ·  {p}"),
         };
         ui.horizontal(|ui| {

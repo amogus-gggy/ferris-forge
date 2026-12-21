@@ -119,6 +119,7 @@ pub struct Menu {
     pub paste: bool,
     pub rust: bool,
     pub python: bool,
+    pub git: bool,
 }
 impl Menu {
     pub fn show(self, response: &Response, path: &Path, dir: bool, root: bool) -> Option<Action> {
@@ -208,10 +209,12 @@ impl Menu {
                 },
                 Reveal,
             );
-            submenu(ui, Icon::Branch, "Git", |ui| {
-                option(ui, Some(Icon::Branch), "Show History", History);
-                option(ui, None, "Show Diff", Diff);
-            });
+            if self.git {
+                submenu(ui, Icon::Branch, "Git", |ui| {
+                    option(ui, Some(Icon::Branch), "Show History", History);
+                    option(ui, None, "Show Diff", Diff);
+                });
+            }
             option(ui, Some(Icon::Refresh), "Refresh", Refresh);
         });
         answer
@@ -389,17 +392,12 @@ impl Ide {
             Terminal if self.terminal.is_none() => self.shell_here(folder_of(&path))?,
             Reveal => reveal(&path)?,
             History | Diff => {
-                let mut args = vec!["git".to_owned(), "--literal-pathspecs".into()];
-                if action == History {
-                    args.extend(["log", "-40", "--oneline"].map(String::from))
+                let path = if relative.as_os_str().is_empty() {
+                    ".".to_string()
                 } else {
-                    args.extend(["diff", "HEAD"].map(String::from))
-                }
-                args.push("--".into());
-                if !relative.as_os_str().is_empty() {
-                    args.push(relative.to_string_lossy().into_owned())
-                }
-                self.launch(args);
+                    relative.to_string_lossy().into_owned()
+                };
+                self.project_git(path, action == History);
             }
             Cargo(sub) => {
                 let manifest = folder_of(&path)

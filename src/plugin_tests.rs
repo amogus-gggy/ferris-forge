@@ -1,8 +1,7 @@
 use super::*;
-use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 
-fn library(name: &str) -> String {
-    format!("{DLL_PREFIX}forge_{name}{DLL_SUFFIX}")
+fn module_name(name: &str) -> String {
+    format!("forge_{name}.wasm")
 }
 // Cargo places tests under either deps/ or build/<package>/<hash>/out/.
 fn profile_dir(exe: &Path) -> &Path {
@@ -22,18 +21,25 @@ fn plugin_source_supports_both_cargo_layouts() {
 }
 
 pub(super) fn install(dir: &Path, name: &str) -> String {
-    let file = library(name);
+    let file = module_name(name);
     let exe = std::env::current_exe().unwrap();
-    let source = profile_dir(&exe).join(&file);
-    fs::copy(source, dir.join(&file)).expect("run cargo build --workspace first");
+    let source = profile_dir(&exe)
+        .parent()
+        .unwrap()
+        .join("wasm32-unknown-unknown/plugin")
+        .join(&file);
+    fs::copy(source, dir.join(&file)).expect("run cargo build-plugins first");
     file
 }
 #[test]
-fn discovery_does_not_load_disabled_libraries() {
+fn discovery_does_not_load_disabled_modules() {
     let tmp = tempfile::tempdir().unwrap();
-    let file = library("invalid");
+    let file = module_name("invalid");
     fs::write(tmp.path().join(&file), b"invalid").unwrap();
+    fs::write(tmp.path().join("old.dll"), b"disabled").unwrap();
+    fs::write(tmp.path().join("libold.so"), b"disabled").unwrap();
     let mut p = Plugins::start(tmp.path().to_owned());
+    assert_eq!(p.enabled.len(), 1);
     assert!(!p.enabled[&file] && p.errors.is_empty() && p.loaded.is_empty());
     p.change(&file, true);
     assert!(p.errors.contains_key(&file) && !p.enabled[&file]);
@@ -43,7 +49,7 @@ fn discovery_does_not_load_disabled_libraries() {
 }
 
 #[test]
-#[ignore = "requires cargo build --workspace"]
+#[ignore = "requires cargo build-plugins"]
 fn hot_plugins() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -82,7 +88,7 @@ fn hot_plugins() {
 }
 
 #[test]
-#[ignore = "requires workspace libraries"]
+#[ignore = "requires Wasm guests"]
 fn rust_raw_strings_stop_at_their_own_delimiter() {
     use forge_plugin::{BRACKET, FUNCTION, KEYWORD, STRING};
     let tmp = tempfile::tempdir().unwrap();
@@ -122,7 +128,7 @@ fn rust_raw_strings_stop_at_their_own_delimiter() {
 }
 
 #[test]
-#[ignore = "requires workspace libraries"]
+#[ignore = "requires Wasm guests"]
 fn rust_activation_and_external_location_links() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
@@ -151,7 +157,7 @@ fn rust_activation_and_external_location_links() {
     assert_eq!(d.text.chars().nth(d.cursor), Some('f'));
     assert!(ide.ensure(&dependency).is_none());
     ide.navigate(false);
-    ide.plugins.change(&library("rust"), false);
+    ide.plugins.change(&module_name("rust"), false);
     assert!(ide.service_name().is_empty());
     assert!(ide.cargo().is_none());
     assert!(ide.plugins.spans("rs", "fn main() {}").is_empty());
@@ -165,7 +171,7 @@ fn wait(ide: &mut Ide, done: impl Fn(&Ide) -> bool) {
     }
 }
 #[test]
-#[ignore = "requires workspace libraries, Python and python-lsp-server"]
+#[ignore = "requires Wasm guests, Python and python-lsp-server"]
 fn python_tools() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
@@ -175,6 +181,16 @@ fn python_tools() {
     let py = install(&dir, "python");
     ide.plugins = Plugins::start(dir.clone());
     ide.plugins.change(&py, true);
+    ide.plugins
+        .configure(
+            &py,
+            Grants {
+                server: true,
+                commands: true,
+                git: false,
+            },
+        )
+        .unwrap();
     let ctx = Context::default();
     chrome::install_fonts(&ctx);
     let frame = |ide: &mut Ide| {
@@ -191,12 +207,30 @@ fn python_tools() {
         ide.plugins.cache.as_ref().unwrap().4.clone()
     };
     ide.settings.begin(4);
-    let first = frame(&mut ide);
+    let start = Instant::now();
+    let first = loop {
+        let g = frame(&mut ide);
+        if g.job.sections.len() > 3 {
+            break g;
+        }
+        assert!(start.elapsed().as_secs() < 30, "{:?}", ide.plugins.errors);
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert!(Arc::ptr_eq(&first, &frame(&mut ide)));
     assert!(first.job.sections.len() > 3);
     ide.plugins.change(&py, false);
     assert_eq!(frame(&mut ide).job.sections.len(), 1);
     ide.plugins.change(&py, true);
+    ide.plugins
+        .configure(
+            &py,
+            Grants {
+                server: true,
+                commands: true,
+                git: false,
+            },
+        )
+        .unwrap();
     ide.plugin_command(0);
     assert!(ide.confirm && ide.task.is_none());
     ide.trusted = true;
@@ -255,4 +289,144 @@ fn python_tools() {
             .get(&i.docs[i.active].path)
             .is_some_and(|v| v.iter().any(|(_, s)| s.contains("unknown_name")))
     });
+}
+
+#[test]
+#[ignore = "requires cargo build-plugins"]
+fn actions_and_grants_follow_module_bytes() {
+    use forge_plugin::{Action, Document};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let py = install(dir, "python");
+    let rust = install(dir, "rust");
+    let rainbow = install(dir, "rainbow_brackets");
+    let mut p = Plugins::start(dir.into());
+    for name in [&py, &rust, &rainbow] {
+        p.change(name, true);
+    }
+    let run = |name: &str, id: &str, ext: &str, text: &str| {
+        let doc = Document {
+            id: id.into(),
+            extension: ext.into(),
+            text: text.into(),
+            cursor: 0,
+        };
+        p.loaded[name]
+            .guest
+            .lock()
+            .unwrap()
+            .request::<_, Action>("forge_action_v2", &doc)
+            .unwrap()
+    };
+    assert_eq!(
+        run(&py, "final-newline", "py", "café"),
+        Action::Replace("café\n".into())
+    );
+    assert_eq!(
+        run(&rust, "todos", "rs", "let s = \"TODO\"; // TODO x"),
+        Action::Locations(vec![(19, "TODO x".into())])
+    );
+    assert_eq!(
+        run(&rainbow, "count", "rs", "() // {}"),
+        Action::Message("2 colored brackets".into())
+    );
+    assert!(p.loaded[&py].info.server.is_empty() && p.loaded[&py].info.commands.is_empty());
+    p.configure(
+        &py,
+        Grants {
+            server: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(p);
+    let mut p = Plugins::start(dir.into());
+    assert!(!p.loaded[&py].info.server.is_empty() && p.loaded[&py].info.commands.is_empty());
+    fs::copy(dir.join(&rust), dir.join(&py)).unwrap();
+    p.change(&py, true);
+    assert_eq!(p.loaded[&py].info.language, "rust");
+    assert!(p.loaded[&py].info.server.is_empty() && p.loaded[&py].info.workspace.is_empty());
+}
+
+#[test]
+fn action_preview_is_reviewed_and_stale_edits_are_discarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    fs::write(&path, "a").unwrap();
+    let mut ide = Ide::restore(
+        dir.path().into(),
+        path.clone(),
+        dir.path().join("session.json"),
+    );
+    let send = |ide: &mut Ide, text: &str, action| {
+        let (tx, rx) = mpsc::channel();
+        ide.plugins.action = Some(rx);
+        tx.send(ActionReply {
+            path: path.clone(),
+            text: text.into(),
+            generation: ide.plugins.generation,
+            result: Ok(action),
+        })
+        .unwrap();
+        ide.poll_action();
+    };
+    send(&mut ide, "stale", forge_plugin::Action::Replace("c".into()));
+    assert!(ide.preview.is_empty());
+    send(&mut ide, "a", forge_plugin::Action::Replace("🦀b".into()));
+    assert_eq!(ide.docs[0].text, "a");
+    ide.apply(false);
+    assert_eq!(ide.docs[0].text, "🦀b");
+    send(
+        &mut ide,
+        "🦀b",
+        forge_plugin::Action::Locations(vec![(1, "bad".into()), (4, "b".into())]),
+    );
+    assert_eq!(ide.hits, [(path.clone(), 0, 2, "b".into())]);
+    ide.apply(true);
+    assert_eq!(ide.docs[0].text, "a");
+    assert_eq!(fs::read_to_string(path).unwrap(), "a");
+}
+
+#[test]
+#[ignore = "requires cargo build-plugins"]
+fn git_activation_and_workspace_trust_are_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    fs::create_dir(root.join(".git")).unwrap();
+    let mut ide = Ide::restore(root.clone(), root.clone(), root.join("session.json"));
+    ide.plugins = Plugins::start(root.join("plugins"));
+    let ctx = Context::default();
+    ide.project_git(".".into(), true);
+    assert_ne!(ide.side, 4);
+    enable_test_git(&mut ide);
+    ide.project_git(".".into(), true);
+    assert!(ide.confirm && ide.side == 4);
+    ide.git.sample();
+    ide.plugins.change(&module_name("git"), false);
+    ide.trusted = true;
+    ide.git_tick(&ctx);
+    assert!(ide.git.view.is_none() && ide.side == 0 && ide.plugins.git().is_none());
+}
+
+#[test]
+#[ignore = "requires cargo build-plugins"]
+fn stale_background_result_does_not_restore_disabled_colors() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust = install(dir.path(), "rust");
+    let mut plugins = Plugins::start(dir.path().into());
+    let ctx = Context::default();
+    plugins.change(&rust, true);
+    let text = "fn café() {}";
+    assert!(plugins.highlights(&ctx, "rs", text).is_empty());
+    plugins.change(&rust, false);
+    let start = Instant::now();
+    loop {
+        plugins.poll_syntax("rs", text);
+        if !plugins.syntax.is_busy() {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 30);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(plugins.highlights(&ctx, "rs", text).is_empty());
 }

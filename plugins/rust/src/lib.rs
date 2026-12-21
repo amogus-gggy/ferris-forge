@@ -6,6 +6,7 @@ export!(
     r#"{
  "name":"Rust","extensions":["rs"],"language":"rust","workspace":"cargo",
  "server":["rust-analyzer"],
+ "actions":[["Find TODO comments","todos"]],
  "server_env":{"RA_NUM_THREADS":"1"},
  "options":{"numThreads":1,"checkOnSave":false,"cargo":{"extraEnv":{"CARGO_BUILD_JOBS":"1"}}},
  "symbols":["fn","struct","union","trait","enum","impl","mod","type","const","static","macro_rules!"],
@@ -53,4 +54,23 @@ fn highlight(_: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
             emit(start, end, color)
         }
     }
+}
+
+actions!(todos);
+fn todos(doc: Document) -> Action {
+    let mut hits = Vec::new();
+    highlight("rs", &doc.text, &mut |a, b, color| {
+        if color == COMMENT && hits.len() < 1000 {
+            let comment = &doc.text[a..b];
+            for (offset, _) in comment.match_indices("TODO").take(1000 - hits.len()) {
+                let label = comment[offset..]
+                    .chars()
+                    .take_while(|c| *c != '\n')
+                    .take(160)
+                    .collect();
+                hits.push(((a + offset) as u32, label));
+            }
+        }
+    });
+    Action::Locations(hits)
 }

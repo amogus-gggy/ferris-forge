@@ -31,29 +31,34 @@ Clone the repository and open it in Ferris Forge.
 git clone https://github.com/amogus-gggy/ferris-forge.git
 cd ferris-forge
 rustup component add rust-analyzer rust-src rustfmt clippy
-cargo build --locked --workspace
-cargo run --locked --example install_plugins -- --enable-rust
+rustup target add wasm32-unknown-unknown
+cargo build-plugins
+cargo build --locked
+cargo run --locked --example install_plugins -- --enable-rust --enable-git
 cargo run --locked -- .
 ```
 
-To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. Launching with no path argument opens the start screen, with recent projects and options to open a folder or file, and **Close project** from the project menu returns to it. For an optimized build, add `--release` before `--locked` to each Cargo command above. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
+To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. Launching with no path argument opens the start screen, with recent projects and options to open a folder or file, and **Close project** from the project menu returns to it. For a release editor add `--release` to the desktop build, installer and run commands. Keep `cargo build-plugins` unchanged. The guests always use the optimized `plugin` profile. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
 ## Plugins
 
-The quick start installs the three bundled libraries. `--enable-rust` enables Rust on first install and preserves previous choices. To update the libraries while Ferris Forge is running, use the commands below, then click **Reload** for the changed plugin.
+The installer copies four portable WebAssembly modules into the `plugins` directory beside the executable. The quick start enables Rust and Git on first install, including their tool permissions. It preserves existing decisions. Native DLL, SO and dylib plugins are ignored. Rebuild third-party plugins against [SDK v2](plugin-sdk/src/lib.rs).
+
+Open **Settings → Plugins** to enable a module. Highlighting and **Editor actions** work in restricted mode. Review a proposed edit before applying it to a buffer. For external tools, approve only trusted plugin builds and use **Trust and load** for the workspace. Language servers, external tasks and Git run as your OS user. You can grant each separately.
+
+- **Rust** adds syntax coloring, TODO locations, Cargo tasks and rust-analyzer integration.
+- **Rainbow Brackets** colors brackets by nesting depth and counts colored brackets.
+- **Python** provides highlighting, an outline, a final newline edit and tasks for running scripts and tests. Install `python-lsp-server[autopep8,pyflakes]` for language services.
+- **Git** enables the Git panel, project menu commands, branch indicator, file badges and Git shortcuts. It requires the system Git executable.
+
+To update the bundled modules while the editor is open, run these commands and select **Reload** for each changed module. A failed load keeps the previous instance. Review tool grants again after a binary changes.
 
 ```sh
-cargo build --workspace --locked
+cargo build-plugins
 cargo run --locked --example install_plugins
 ```
 
-Open **Settings → Plugins** from the gear icon. **Enable** loads a library immediately. **Reload** picks up a replacement while the editor stays open. New libraries start disabled. Your choices live in `plugins/states.json` beside the executable. Only enable trusted libraries. Native plugins run with your account permissions even when project commands are restricted.
-
-- **Rust** provides syntax highlighting, Cargo tasks and rust-analyzer integration. Disabling it detaches Rust tools without closing files.
-- **Rainbow Brackets** colors matching brackets by nesting depth.
-- **Python** adds highlighting, an outline, script execution, syntax checks and unittest commands. Install `python-lsp-server[autopep8,pyflakes]` for completion, diagnostics, navigation, formatting and rename.
-
-See the [plugin guide and SDK example](slop_docs/plugins.md) in Russian for installation, local Python dependencies and the native ABI.
+See the [plugin guide](slop_docs/plugins.md) for SDK examples, the Wasm ABI, runtime limits and local Python installation.
 
 ## First session
 
@@ -67,7 +72,7 @@ Build, check, run, test, Clippy and documentation commands save edited buffers f
 
 ## Git and settings
 
-Open the repository root, trust the project and press **Alt+9**. In **Changes**, click a file to review its diff. Stage a whole file with **+** or click **Stage hunk** next to a block in a modified text file. Select the staged copy to undo individual hunks. **Ctrl+K** focuses the message field. **Commit staged** uses the Git index, so other edits stay in your working tree.
+With the Git plugin enabled and Git operations allowed, open the repository root, trust the project and press **Alt+9**. In **Changes**, click a file to review its diff. Stage a whole file with **+** or click **Stage hunk** next to a block in a modified text file. Select the staged copy to undo individual hunks. **Ctrl+K** focuses the message field. **Commit staged** uses the Git index, so other edits stay in your working tree.
 
 Use **Log** to search the latest 120 commits and view their patches. **Branches** lets you create and switch local branches, stash tracked changes, apply a stash, fetch, fast-forward from the same branch on a remote or push with confirmation. Git uses your configured identity and credentials. Set up authentication outside the IDE first. Resolve merge conflicts in the editor or terminal.
 

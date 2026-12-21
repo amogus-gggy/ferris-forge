@@ -1,0 +1,12 @@
+[package]
+name = "forge-git"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+forge-plugin = { path = "../../plugin-sdk" }
+serde = { version = "1", features = ["derive"] }

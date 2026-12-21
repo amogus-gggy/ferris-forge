@@ -18,7 +18,7 @@ impl Ide {
         };
         if self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
-            self.branch = read_branch(&root);
+            self.branch = self.plugins.git().and_then(|_| read_branch(&root));
             for d in &mut self.docs {
                 if let Ok(mut fresh) = Doc::load(&d.path) {
                     fresh.readonly |= !d.path.starts_with(&root);
@@ -138,7 +138,9 @@ impl Ide {
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(data_dir);
-            *self = Self::start(dir);
+            let mut start = Self::start(dir);
+            start.plugins = self.plugins.fresh_workspace();
+            *self = start;
         }
         if self.root.is_none() {
             chrome::theme(ctx, self.light);
@@ -148,6 +150,7 @@ impl Ide {
         self.switch_language();
         self.poll();
         self.git_tick(ctx);
+        self.poll_action();
         if let Some(t) = &mut self.terminal {
             t.poll();
         }
@@ -184,14 +187,14 @@ impl Ide {
             self.focus_edit = false;
             ctx.memory_mut(|m| m.stop_text_input());
         }
-        if hot("Alt+9") {
+        if self.plugins.git().is_some() && hot("Alt+9") {
             self.toggle_git()
         }
-        if hot("Ctrl+K") {
+        if self.plugins.git().is_some() && hot("Ctrl+K") {
             self.open_git(0);
             self.git.focus = true
         }
-        if hot("Ctrl+Shift+K") {
+        if self.plugins.git().is_some() && hot("Ctrl+Shift+K") {
             self.open_git(2);
             if self.trusted {
                 self.git.confirm_push();
@@ -1440,4 +1443,29 @@ impl Ide {
             });
         });
     }
+}
+
+#[test]
+#[ignore = "requires cargo build-plugins"]
+fn wasm_plugins_survive_close_and_reopen_without_project_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("demo.rs");
+    fs::write(&file, "fn demo() {}").unwrap();
+    let mut ide = Ide::new_in(Some(file.clone()), dir.path().join("state"));
+    let _plugins = plugins::test_rust(&mut ide);
+    plugins::enable_test_git(&mut ide);
+    let before = ide.plugins.git().unwrap();
+    ide.plugins.test = "previous_project".into();
+    ide.trusted = true;
+    ide.close_project();
+    let ctx = Context::default();
+    chrome::install_fonts(&ctx);
+    let _ = ctx.run(Default::default(), |ctx| ide.draw(ctx));
+    assert!(ide.root.is_none() && !ide.trusted && ide.plugins.test.is_empty());
+    ide.open_project(file);
+    assert!(!ide.trusted && ide.cargo().is_some() && ide.plugins.cache.is_none());
+    assert!(!std::sync::Arc::ptr_eq(
+        &before,
+        &ide.plugins.git().unwrap()
+    ));
 }

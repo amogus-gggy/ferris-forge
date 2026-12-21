@@ -42,6 +42,7 @@ jobs:
       - name: Install Rust and language services
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,rust-src,rust-analyzer
+          rustup target add wasm32-unknown-unknown
           rustc -Vv
           rust-analyzer --version
 
@@ -62,11 +63,14 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/debug
+            target/wasm32-unknown-unknown/plugin
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Build desktop executable and test binaries
         run: |
-          cargo build --locked --workspace
+          cargo build-plugins
+          cargo build --locked
+          cargo test --locked -p forge-git -p forge-plugin
           cargo run --locked --example install_plugins
           cargo test --locked --no-run
 

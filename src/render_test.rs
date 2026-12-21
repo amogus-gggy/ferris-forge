@@ -18,6 +18,7 @@ fn render_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let mut ide = Ide::restore(root.clone(), root.clone(), dir.path().join("session.json"));
     let _plugins = plugins::test_rust(&mut ide);
+    plugins::enable_test_git(&mut ide);
     ide.open(root.join("src/main.rs"), 0);
     ide.open(root.join("src/run.rs"), 0);
     let ctx = Context::default();
@@ -28,6 +29,7 @@ fn render_workspace() {
         (1280, 760, "search"),
         (1280, 760, "settings"),
         (680, 500, "settings-small"),
+        (1280, 760, "plugins"),
         (1280, 760, "git"),
         (1024, 720, "trust"),
         (1440, 860, "cargo"),
@@ -53,6 +55,9 @@ fn render_workspace() {
         ide.settings.values.git_refresh = false;
         if variant.starts_with("settings") {
             ide.settings.begin(2);
+        }
+        if variant == "plugins" {
+            ide.settings.begin(4);
         }
         if variant == "git" {
             ide.trusted = true;
