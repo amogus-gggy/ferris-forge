@@ -82,16 +82,22 @@ fn folder(
 }
 
 struct Tree<'a> {
+    badges: Option<&'a git::Git>,
     active: Option<&'a Path>,
     reveal: bool,
     collapse: bool,
     picked: Option<PathBuf>,
+    command: Option<(PathBuf, project::Action)>,
+    menu: project::Menu,
+    target: Option<&'a Path>,
 }
 impl Tree<'_> {
-    fn show(&mut self, ui: &mut Ui, root: &Path, paths: &[&Path], level: usize) {
+    fn show(&mut self, ui: &mut Ui, root: &Path, paths: &[(&Path, bool)], level: usize) {
         let id = ui.make_persistent_id(("dir", root));
         let parent = self.active.is_some_and(|p| p.starts_with(root));
-        if self.collapse || self.reveal && parent {
+        if self.target.is_some_and(|p| p.starts_with(root)) {
+            ui.data_mut(|data| data.insert_temp(id, true))
+        } else if self.collapse || self.reveal && parent {
             ui.data_mut(|data| data.insert_temp(id, level == 0 || self.reveal && parent));
         }
         let detail = if level == 0 {
@@ -100,24 +106,39 @@ impl Tree<'_> {
             String::new()
         };
         let name = root.file_name().unwrap_or_default().to_string_lossy();
-        if !folder(
-            ui,
-            id,
-            level,
-            Icon::Folder,
-            &name,
-            &detail,
-            level == 0 || root.ends_with("src") || parent,
-        ) {
+        let mut open = ui
+            .data(|data| data.get_temp::<bool>(id))
+            .unwrap_or(level == 0 || root.ends_with("src") || parent);
+        let response = ui
+            .push_id(root, |ui| {
+                row(ui, level, Icon::Folder, &name, &detail, false, Some(open))
+            })
+            .inner;
+        if response.clicked() {
+            open = !open;
+            ui.data_mut(|data| data.insert_temp(id, open));
+        }
+        if self.target == Some(root) {
+            response.scroll_to_me(None)
+        }
+        if let Some(cmd) = self.menu.show(&response, root, true, level == 0) {
+            self.command = Some((root.to_owned(), cmd))
+        }
+        if !open {
             return;
         }
-        let mut folders = BTreeMap::<PathBuf, Vec<&Path>>::new();
+        let mut folders = BTreeMap::<PathBuf, Vec<(&Path, bool)>>::new();
         let mut files = vec![];
-        for &path in paths {
-            if path.parent() == Some(root) {
+        for &(path, empty) in paths {
+            if empty && path.parent() == Some(root) {
+                folders.entry(path.to_path_buf()).or_default();
+            } else if path.parent() == Some(root) {
                 files.push(path)
             } else if let Some(name) = path.strip_prefix(root).ok().and_then(|p| p.iter().next()) {
-                folders.entry(root.join(name)).or_default().push(path);
+                folders
+                    .entry(root.join(name))
+                    .or_default()
+                    .push((path, empty));
             }
         }
         for (dir, children) in folders {
@@ -125,17 +146,29 @@ impl Tree<'_> {
         }
         for p in files {
             let selected = self.active == Some(p);
-            let r = row(
-                ui,
-                level + 1,
-                file_icon(p),
-                &p.file_name().unwrap_or_default().to_string_lossy(),
-                "",
-                selected,
-                None,
-            )
-            .on_hover_text(display_path(p));
-            if selected && self.reveal {
+            let r = ui
+                .push_id(p, |ui| {
+                    row(
+                        ui,
+                        level + 1,
+                        file_icon(p),
+                        &p.file_name().unwrap_or_default().to_string_lossy(),
+                        &self
+                            .badges
+                            .and_then(|g| g.badge(p))
+                            .map(|c| c.to_string())
+                            .unwrap_or_default(),
+                        selected,
+                        None,
+                    )
+                })
+                .inner
+                .on_hover_text(display_path(p));
+
+            if let Some(cmd) = self.menu.show(&r, p, false, false) {
+                self.command = Some((p.to_owned(), cmd))
+            }
+            if selected && self.reveal || self.target == Some(p) {
                 r.scroll_to_me(None)
             }
             if r.clicked() {
@@ -152,8 +185,18 @@ impl Ide {
         strip(ui, 40., |ui| {
             ui.add_space(3.);
             ui.label(
-                RichText::new(["Project", "Cargo", "Find", "Structure", "Git"][side])
-                    .font(heading()),
+                RichText::new(if side == 1 {
+                    self.tools().map_or("Tasks", |l| {
+                        if l.workspace == "cargo" {
+                            "Cargo"
+                        } else {
+                            &l.name
+                        }
+                    })
+                } else {
+                    ["Project", "Cargo", "Find", "Structure", "Git"][side]
+                })
+                .font(heading()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -168,10 +211,18 @@ impl Ide {
                     collapse = tool(ui, Icon::Collapse, "Collapse all", false).clicked();
                     reveal |= tool(ui, Icon::Locate, "Select active file", false).clicked();
                     if tool(ui, Icon::Refresh, "Refresh files", false).clicked() {
-                        self.files = scan(&self.root);
+                        self.refresh_project();
                     }
                 }
-                if side == 1 {
+                if side == 1 && self.language().is_some_and(|l| l.workspace != "cargo") {
+                    if tool(ui, Icon::Refresh, "Restart language server", false).clicked() {
+                        if self.trusted {
+                            self.analyze()
+                        } else {
+                            self.confirm = true
+                        }
+                    }
+                } else if side == 1 && self.cargo().is_some() {
                     let btn = tool(ui, Icon::More, "Workspace actions", false);
                     popup(ui, &btn, |ui| {
                         if action(ui, "Toolchain", "") {
@@ -200,15 +251,42 @@ impl Ide {
             .auto_shrink([false, false])
             .show(ui, |ui| match side {
                 0 => {
+                    let target = self.project.reveal.take();
                     let mut tree = Tree {
+                        badges: (self.trusted && self.settings.values.git_badges)
+                            .then_some(&self.git),
+                        command: None,
+                        target: target.as_deref(),
+                        menu: project::Menu {
+                            paste: self.project.can_paste(),
+                            rust: self.cargo().is_some(),
+                            python: self.plugins.has_language("python"),
+                        },
                         active: self.docs.get(self.active).map(|d| d.path.as_path()),
                         collapse,
                         reveal,
                         picked: None,
                     };
-                    let paths = self.files.iter().map(PathBuf::as_path).collect::<Vec<_>>();
+                    let paths = self
+                        .files
+                        .iter()
+                        .map(|p| (p.as_path(), false))
+                        .chain(self.project.empty.iter().map(|p| (p.as_path(), true)))
+                        .collect::<Vec<_>>();
                     tree.show(ui, &self.root, &paths, 0);
-                    if let Some(path) = tree.picked {
+                    let remaining = ui.clip_rect().bottom() - ui.cursor().top();
+                    if remaining > 0. {
+                        let (_, blank) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), remaining),
+                            Sense::click(),
+                        );
+                        if let Some(cmd) = tree.menu.show(&blank, &self.root, true, true) {
+                            tree.command = Some((self.root.clone(), cmd))
+                        }
+                    }
+                    if let Some((path, cmd)) = tree.command {
+                        self.project_action(path, cmd, ui.ctx())
+                    } else if let Some(path) = tree.picked {
                         if let Some(i) = self.docs.iter().position(|d| d.path == path) {
                             self.activate_tab(i)
                         } else {
@@ -216,13 +294,76 @@ impl Ide {
                         }
                     }
                 }
-                1 => self.cargo_panel(ui),
+                1 => {
+                    if let Some(l) = self.language().filter(|l| l.workspace != "cargo") {
+                        let info = l.clone();
+                        ui.add_space(6.);
+                        ui.label(RichText::new("Tasks").font(heading()));
+                        for (index, cmd) in info.commands.iter().enumerate() {
+                            if cmd.iter().any(|s| s == "{test}") {
+                                ui.add_space(8.);
+                                ui.add(
+                                    TextEdit::singleline(&mut self.plugins.test)
+                                        .hint_text("module.Class.test_name")
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                            if row(ui, 1, Icon::Run, &cmd[0], "", false, None)
+                                .on_hover_text(cmd[1..].join(" "))
+                                .clicked()
+                            {
+                                self.plugin_command(index)
+                            }
+                        }
+                        ui.add_space(12.);
+                        ui.weak(info.server.join(" "));
+                        if self.trusted && self.server.is_none() {
+                            ui.label("Server offline. Check installation and click Refresh.");
+                        }
+                        self.problems(ui);
+                        if !self.trusted && ui.button("Trust workspace…").clicked() {
+                            self.confirm = true;
+                        }
+                    } else if self.cargo().is_some() {
+                        self.cargo_panel(ui);
+                        self.problems(ui);
+                    } else {
+                        ui.label("Enable a language plugin to see project tasks.");
+                        if ui.button("Plugins…").clicked() {
+                            self.show_plugins()
+                        }
+                    }
+                }
                 2 => self.search_panel(ui),
                 3 => self.structure(ui),
                 _ => {
-                    self.git_menu(ui);
+                    self.git_panel(ui);
                 }
             });
+    }
+    fn problems(&mut self, ui: &mut Ui) {
+        if let Some(d) = self.docs.get(self.active) {
+            if let Some(issues) = self
+                .server
+                .as_ref()
+                .and_then(|s| s.diagnostics.get(&d.path))
+            {
+                let mut jump = None;
+                ui.add_space(12.);
+                ui.label(RichText::new(format!("Problems ({})", issues.len())).font(heading()));
+                for (line, msg) in issues {
+                    if ui
+                        .selectable_label(false, format!("{}   {}", line + 1, msg))
+                        .clicked()
+                    {
+                        jump = Some((d.path.clone(), *line))
+                    }
+                }
+                if let Some((p, line)) = jump {
+                    self.open(p, line)
+                }
+            }
+        }
     }
     fn structure(&mut self, ui: &mut Ui) {
         let Some(d) = self.docs.get(self.active) else {
@@ -230,16 +371,17 @@ impl Ide {
         };
         let mut jump = None;
         let mut count = 0;
+        let lang = self.language();
         for (line, text) in d.text.lines().enumerate() {
             let mut words = text.split_whitespace();
             if let Some(kind) = words.find(|s| {
-                matches!(
-                    *s,
-                    "fn" | "struct" | "trait" | "enum" | "impl" | "mod" | "type"
-                )
+                if let Some(l) = lang {
+                    return l.symbols.iter().any(|k| k == *s);
+                }
+                false
             }) {
                 let Some(word) = words.next() else { continue };
-                let name = word.split(['(', '<', ';', '{']).next().unwrap_or(word);
+                let name = word.split(['(', '<', ';', '{', ':']).next().unwrap_or(word);
                 if row(
                     ui,
                     0,
@@ -272,6 +414,25 @@ impl Ide {
     fn search_panel(&mut self, ui: &mut Ui) {
         Frame::none().inner_margin(10.).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.;
+            if let Some(scope) = &self.project.scope {
+                let label = scope
+                    .strip_prefix(&self.root)
+                    .unwrap_or(scope)
+                    .display()
+                    .to_string();
+                let label = if label.is_empty() {
+                    "Project root"
+                } else {
+                    &label
+                };
+                if ui
+                    .button(format!("In {label}  ×"))
+                    .on_hover_text("Clear directory filter")
+                    .clicked()
+                {
+                    self.project.scope = None
+                }
+            }
             let query = ui.add(
                 TextEdit::singleline(&mut self.search)
                     .hint_text("Find text or pattern")
@@ -282,16 +443,50 @@ impl Ide {
                 self.focus_find = false
             }
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.case, "Match case");
-                ui.checkbox(&mut self.regex, "Regex");
+                if ui.checkbox(&mut self.case, "Match case").changed()
+                    | ui.checkbox(&mut self.regex, "Regex").changed()
+                    || query.changed()
+                {
+                    self.matches.hidden = false;
+                }
+            });
+            if !self.search.is_empty() {
+                ui.label(self.match_counter());
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Previous")
+                    .on_hover_text(self.settings.values.key("Shift+F3"))
+                    .clicked()
+                {
+                    self.next_match(true, false)
+                }
+                if ui
+                    .button("Next")
+                    .on_hover_text(self.settings.values.key("F3"))
+                    .clicked()
+                {
+                    self.next_match(false, false)
+                }
+                if ui.button("Clear").clicked() {
+                    self.search.clear();
+                    self.hits.clear()
+                }
             });
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Find in file").clicked()
-                    || (query.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                {
+                let enter = query.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.button("Find in file").clicked() || enter && self.project.scope.is_none() {
                     self.find(false, false)
                 }
-                if ui.button("In project").clicked() {
+                if ui
+                    .button(if self.project.scope.is_some() {
+                        "In directory"
+                    } else {
+                        "In project"
+                    })
+                    .clicked()
+                    || enter && self.project.scope.is_some()
+                {
                     self.find(true, false)
                 }
             });
@@ -306,7 +501,14 @@ impl Ide {
                 if ui.button("Current file").clicked() {
                     self.find(false, true)
                 }
-                if ui.button("Project").clicked() {
+                if ui
+                    .button(if self.project.scope.is_some() {
+                        "Directory"
+                    } else {
+                        "Project"
+                    })
+                    .clicked()
+                {
                     self.find(true, true)
                 }
             });
@@ -400,15 +602,17 @@ impl Ide {
                 "",
                 true,
             ) {
-                for (icon, label, cmd) in [
-                    (Icon::Check, "check", "cargo check --message-format=json"),
-                    (Icon::Build, "build", "cargo build --message-format=json"),
-                    (Icon::Run, "run", "cargo run"),
-                    (Icon::Test, "test", "cargo test --workspace"),
-                    (Icon::File, "doc", "cargo doc --no-deps"),
-                    (Icon::Config, "fmt", "cargo fmt --all -- --check"),
-                    (Icon::Check, "clippy", "cargo clippy --message-format=json"),
-                ] {
+                let tasks = self.cargo().unwrap().commands.clone();
+                for (index, cmd) in tasks.iter().enumerate() {
+                    let label = cmd[0].trim_start_matches("cargo ");
+                    let icon = match label {
+                        "run" => Icon::Run,
+                        "build" => Icon::Build,
+                        "test" => Icon::Test,
+                        "doc" => Icon::File,
+                        "fmt" => Icon::Config,
+                        _ => Icon::Check,
+                    };
                     if row(
                         ui,
                         2,
@@ -418,10 +622,10 @@ impl Ide {
                         false,
                         None,
                     )
-                    .on_hover_text(format!("Double-click to execute {cmd}"))
+                    .on_hover_text(cmd[1..].join(" "))
                     .double_clicked()
                     {
-                        self.exec(cmd)
+                        self.plugin_command(index)
                     }
                 }
             }

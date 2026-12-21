@@ -17,6 +17,7 @@ fn render_workspace() {
     fs::create_dir_all(root.join("target")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut ide = Ide::restore(root.clone(), root.clone(), dir.path().join("session.json"));
+    let _plugins = plugins::test_rust(&mut ide);
     ide.open(root.join("src/main.rs"), 0);
     ide.open(root.join("src/run.rs"), 0);
     let ctx = Context::default();
@@ -24,6 +25,10 @@ fn render_workspace() {
     let mut renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
     for (width, height, variant) in [
         (1440u32, 900u32, "dark"),
+        (1280, 760, "search"),
+        (1280, 760, "settings"),
+        (680, 500, "settings-small"),
+        (1280, 760, "git"),
         (1024, 720, "trust"),
         (1440, 860, "cargo"),
         (1152, 720, "output"),
@@ -31,7 +36,27 @@ fn render_workspace() {
         (680, 500, "small"),
         (1280, 820, "tabs"),
         (1280, 820, "empty"),
+        (1280, 820, "project-menu"),
     ] {
+        if variant == "search" {
+            ide.side = 2;
+            ide.search = "use".into();
+            ide.find(false, false)
+        } else {
+            ide.search.clear();
+            ide.side = 0;
+        }
+        ide.settings.open = false;
+        ide.settings.values.git_badges = false;
+        ide.settings.values.git_refresh = false;
+        if variant.starts_with("settings") {
+            ide.settings.begin(2);
+        }
+        if variant == "git" {
+            ide.trusted = true;
+            ide.side = 4;
+            ide.git.sample();
+        }
         if variant == "cargo" {
             ide.trusted = true;
             ide.status.clear();
@@ -66,28 +91,63 @@ fn render_workspace() {
                 ide.open(root.join(file), 0)
             }
         }
+        if variant == "project-menu" {
+            ide.open(root.join("src/chrome.rs"), 146);
+        }
         if variant == "empty" {
             ide.docs.clear();
             ide.active = 0;
         }
+        ide.analyzer = ide.service_name().to_string();
         ide.light = variant == "light";
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: 1.,
         };
         let mut output = FullOutput::default();
-        for _ in 0..4 {
-            let input = RawInput {
+        for frame in 0..if variant == "project-menu" { 28 } else { 4 } {
+            let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
                     vec2(width as f32, height as f32),
                 )),
                 ..Default::default()
             };
+            if variant == "project-menu" && matches!(frame, 16 | 17) {
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t)
+                            if t.galley.text() == "chrome.rs"
+                                && t.pos.x < 225.
+                                && (90. ..height as f32 - 40.).contains(&t.pos.y) =>
+                        {
+                            Some(t.pos + t.galley.size() / 2.)
+                        }
+                        _ => None,
+                    })
+                    .expect("chrome.rs in project tree");
+                input.events = vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Secondary,
+                        pressed: frame == 16,
+                        modifiers: Modifiers::NONE,
+                    },
+                ];
+            }
             output = ctx.run(input, |ctx| ide.draw(ctx));
             for (id, data) in &output.textures_delta.set {
                 renderer.update_texture(&device, &queue, *id, data);
             }
+        }
+        if variant == "project-menu" {
+            assert!(output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Rename…")));
         }
         let jobs = ctx.tessellate(output.shapes, 1.);
         let size = wgpu::Extent3d {

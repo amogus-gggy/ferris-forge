@@ -31,10 +31,29 @@ Clone the repository and open it in Ferris Forge.
 git clone https://github.com/amogus-gggy/ferris-forge.git
 cd ferris-forge
 rustup component add rust-analyzer rust-src rustfmt clippy
+cargo build --locked --workspace
+cargo run --locked --example install_plugins -- --enable-rust
 cargo run --locked -- .
 ```
 
-To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. To build an optimized executable, run `cargo build --release --locked`. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
+To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. For an optimized build, add `--release` before `--locked` to each Cargo command above. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
+
+## Plugins
+
+The quick start installs the three bundled libraries. `--enable-rust` enables Rust on first install and preserves previous choices. To update the libraries while Ferris Forge is running, use the commands below, then click **Reload** for the changed plugin.
+
+```sh
+cargo build --workspace --locked
+cargo run --locked --example install_plugins
+```
+
+Open **Settings → Plugins** from the gear icon. **Enable** loads a library immediately. **Reload** picks up a replacement while the editor stays open. New libraries start disabled. Your choices live in `plugins/states.json` beside the executable. Only enable trusted libraries. Native plugins run with your account permissions even when project commands are restricted.
+
+- **Rust** provides syntax highlighting, Cargo tasks and rust-analyzer integration. Disabling it detaches Rust tools without closing files.
+- **Rainbow Brackets** colors matching brackets by nesting depth.
+- **Python** adds highlighting, an outline, script execution, syntax checks and unittest commands. Install `python-lsp-server[autopep8,pyflakes]` for completion, diagnostics, navigation, formatting and rename.
+
+See the [plugin guide and SDK example](slop_docs/plugins.md) in Russian for installation, local Python dependencies and the native ABI.
 
 ## First session
 
@@ -46,14 +65,29 @@ To open a different project, replace `.` with a directory, `Cargo.toml` or a fil
 
 Build, check, run, test, Clippy and documentation commands save edited buffers first. The repository and tools launched by the IDE default to one Cargo build job.
 
-## Shortcuts
+## Git and settings
+
+Open the repository root, trust the project and press **Alt+9**. In **Changes**, click a file to review its diff. Stage a whole file with **+** or click **Stage hunk** next to a block in a modified text file. Select the staged copy to undo individual hunks. **Ctrl+K** focuses the message field. **Commit staged** uses the Git index, so other edits stay in your working tree.
+
+Use **Log** to search the latest 120 commits and view their patches. **Branches** lets you create and switch local branches, stash tracked changes, apply a stash, fetch, fast-forward from the same branch on a remote or push with confirmation. Git uses your configured identity and credentials. Set up authentication outside the IDE first. Resolve merge conflicts in the editor or terminal.
+
+Open **Settings → Keymap** to search by command or combination. Select a shortcut and press a replacement. Clear conflicting bindings first. **Apply** saves preferences in `settings.json` alongside the session. Settings also cover theme, editor and terminal text sizes, indentation guides, automatic reload, Git badges and diff context. Plugin changes take effect immediately.
+
+## Default shortcuts
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl+Alt+S | Settings |
+| Alt+9 / Ctrl+K / Ctrl+Shift+K | Git / commit message / review push |
 | Ctrl+O / Ctrl+Shift+O | Open a file / folder |
 | Ctrl+S | Save all buffers |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+F | Find and replace in a file or project |
+| Ctrl+F / F3 / Shift+F3 | Find and replace / next match / previous match |
+| Ctrl+Shift+N / Ctrl+Alt+N | Find a file / workspace symbol |
+| Ctrl+F12 / Ctrl+G | Filter file structure / jump to line or line:column |
+| Ctrl+Click / Ctrl+Shift+I | Open definition / peek at source |
+| Ctrl+Alt+B / Ctrl+Shift+B | Implementations / type definition |
+| Ctrl+Alt+H / Alt+Enter | Callers / preview a quick fix or refactoring |
 | Ctrl+B / Alt+F7 | Go to definition / find references |
 | Ctrl+Alt+Left / Right | Navigate back / forward |
 | Ctrl+Space / Ctrl+Q / Ctrl+P | Complete / show documentation / show parameters |
@@ -70,5 +104,5 @@ This is an MVP. It supports one editor group, one running task and one shell ses
 ## Project notes
 
 - [Contributing and running tests](CONTRIBUTING.md)
-- [Product specification and milestones](SPEC.md) · [Interface design](slop_docs/design.md) · [Terminal behavior](slop_docs/terminal.md) (Russian)
+- [Interface design](slop_docs/design.md) · [Terminal behavior](slop_docs/terminal.md) (Russian)
 - [Font credits and SIL Open Font License](assets/fonts/OFL.txt) for the bundled Inter and JetBrains Mono fonts

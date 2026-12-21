@@ -7,12 +7,20 @@ fn line_height(size: f32) -> f32 {
     (size * 1.52).round()
 }
 
-fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Galley> {
-    static RUST: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-        r##"//[^\n]*|(?s:/\*.*?\*/)|#!?\[[^\n\]]*\]|r#"[^"]*"#|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|\b[0-9][\w.]*|\b[A-Za-z_]\w*!?"##
-    ).unwrap()
-    });
+fn highlight(
+    ui: &Ui,
+    s: &str,
+    size: f32,
+    extension: &str,
+    plugins: &mut plugins::Plugins,
+) -> std::sync::Arc<Galley> {
+    let dark = ui.visuals().dark_mode;
+    let scale = ui.ctx().pixels_per_point();
+    if let Some((ext, zoom, theme, ppp, g)) = &plugins.cache {
+        if ext == extension && *zoom == size && *theme == dark && *ppp == scale && g.job.text == s {
+            return g.clone();
+        }
+    }
     static TOML: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?m)^[ \t]*\[[^\n]*\]|#[^\n]*|"(?:\\.|[^"\\])*"|'[^'\n]*'|[\w.-]+"#)
             .unwrap()
@@ -32,7 +40,23 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
     let function = tone(ui, 0x56a8f5, 0x1459ae);
     let attr = tone(ui, 0xc4a16a, 0x88631c);
     let symbol = tone(ui, 0xbd9ddb, 0x7f42a1);
-    let mut append = |text: &str, color| {
+    let colors = [
+        normal,
+        keyword,
+        string,
+        number,
+        comment,
+        function,
+        attr,
+        symbol,
+        tone(ui, 0xffca73, 0xa35b00),
+        tone(ui, 0xc792ea, 0x803da0),
+        tone(ui, 0x66d9cf, 0x007e72),
+        tone(ui, 0xff8585, 0xb13548),
+        tone(ui, 0x82baff, 0x2164bb),
+        tone(ui, 0xb2d982, 0x557500),
+    ];
+    let mut write = |text: &str, color| {
         job.append(
             text,
             0.,
@@ -42,14 +66,35 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
             },
         )
     };
-    let mut start = 0;
+    let spans = plugins.spans(extension, s);
+    let mut it = spans.iter().copied().peekable();
+    let mut pos = 0;
+    let mut append = |end: usize, color| {
+        while let Some(&(a, b, c)) = it.peek() {
+            if a >= end {
+                break;
+            }
+            it.next();
+            if a < pos || b > end {
+                continue;
+            }
+            if pos < a {
+                write(&s[pos..a], color)
+            }
+            write(&s[a..b], colors[c as usize]);
+            pos = b;
+        }
+        if pos < end {
+            write(&s[pos..end], color);
+            pos = end
+        }
+    };
     let tokens = match extension {
-        "rs" => Some(&*RUST),
         "toml" | "lock" => Some(&*TOML),
         "md" => Some(&*MARKDOWN),
         _ => None,
     };
-    let mut decl = false;
+
     if let Some(tokens) = tokens {
         for m in tokens.find_iter(s) {
             let word = m.as_str();
@@ -60,66 +105,6 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
                     96 => string,
                     _ => attr,
                 },
-                "rs" => match first {
-                    b'/' => comment,
-                    b'#' => attr,
-                    b'"' | b'\'' => string,
-                    b'0'..=b'9' => number,
-                    _ if word.starts_with("r#\"") => string,
-                    _ if decl => function,
-                    _ if word.ends_with('!') => symbol,
-                    _ if matches!(
-                        word,
-                        "fn" | "mut"
-                            | "let"
-                            | "self"
-                            | "pub"
-                            | "struct"
-                            | "enum"
-                            | "use"
-                            | "impl"
-                            | "mod"
-                            | "match"
-                            | "if"
-                            | "else"
-                            | "for"
-                            | "in"
-                            | "loop"
-                            | "return"
-                            | "const"
-                            | "async"
-                            | "await"
-                            | "trait"
-                            | "type"
-                            | "where"
-                            | "ref"
-                            | "true"
-                            | "false"
-                            | "unsafe"
-                            | "as"
-                            | "crate"
-                            | "super"
-                            | "move"
-                            | "while"
-                            | "static"
-                            | "dyn"
-                            | "extern"
-                            | "break"
-                            | "continue"
-                    ) =>
-                    {
-                        keyword
-                    }
-                    _ if matches!(word, "str" | "bool" | "char" | "usize" | "isize")
-                        || matches!(first, b'i' | b'u' | b'f')
-                            && word.len() > 1
-                            && word[1..].bytes().all(|b| b.is_ascii_digit()) =>
-                    {
-                        keyword
-                    }
-                    _ if matches!(word, "Some" | "None" | "Ok" | "Err" | "Self") => symbol,
-                    _ => normal,
-                },
                 _ => match first {
                     b'#' => comment,
                     b'"' | b'\'' => string,
@@ -129,17 +114,21 @@ fn highlight(ui: &Ui, s: &str, size: f32, extension: &str) -> std::sync::Arc<Gal
                     _ => normal,
                 },
             };
-            decl = word == "fn";
+
             if color == normal {
                 continue;
             }
-            append(&s[start..m.start()], normal);
-            append(word, color);
-            start = m.end();
+            append(m.start(), normal);
+            append(m.end(), color);
         }
     }
-    append(&s[start..], normal);
-    ui.fonts(|f| f.layout_job(job))
+    append(s.len(), normal);
+    if s.is_empty() {
+        write("", normal)
+    }
+    let g = ui.fonts(|f| f.layout_job(job));
+    plugins.cache = Some((extension.to_owned(), size, dark, scale, g.clone()));
+    g
 }
 
 impl Ide {
@@ -167,18 +156,41 @@ impl Ide {
     fn editor_actions(&mut self, ui: &mut Ui) {
         for (label, keys, method) in [
             ("Definition", "Ctrl+B", "definition"),
-            ("Type", "", "typeDefinition"),
-            ("Implementations", "", "implementation"),
+            ("Quick fixes", "Alt+Enter", "codeAction"),
+            ("Callers", "Ctrl+Alt+H", "callers"),
+            ("Callees", "", "callees"),
+            ("Quick definition", "Ctrl+Shift+I", "peek"),
+            ("Type", "Ctrl+Shift+B", "typeDefinition"),
+            ("Implementations", "Ctrl+Alt+B", "implementation"),
             ("Usages", "Alt+F7", "references"),
             ("Documentation", "Ctrl+Q", "hover"),
             ("Complete", "Ctrl+Space", "completion"),
             ("Format", "Ctrl+Alt+L", "formatting"),
         ] {
-            if action(ui, label, keys) {
+            if action(ui, label, self.settings.values.key(keys)) {
                 self.ask(method)
             }
         }
-        if action(ui, "Rename…", "Shift+F6") {
+        if action(ui, "Go to file…", self.settings.values.key("Ctrl+Shift+N")) {
+            self.nav.prompt("File")
+        }
+        if action(ui, "File structure", self.settings.values.key("Ctrl+F12")) {
+            self.nav.prompt("Structure")
+        }
+        if action(ui, "Go to symbol…", self.settings.values.key("Ctrl+Alt+N")) {
+            self.nav.prompt("Symbol")
+        }
+        if action(ui, "Go to line…", self.settings.values.key("Ctrl+G")) {
+            self.nav.prompt("Line")
+        }
+        if let Some(lang) = self.language() {
+            for [title, method] in lang.navigation.clone() {
+                if action(ui, &title, "") {
+                    self.ask(&method)
+                }
+            }
+        }
+        if action(ui, "Rename…", self.settings.values.key("Shift+F6")) {
             self.rename_open = true;
             self.focus_edit = false
         }
@@ -186,7 +198,7 @@ impl Ide {
             self.apply(true)
         }
         ui.separator();
-        if action(ui, "Close tab", "Ctrl+W") {
+        if action(ui, "Close tab", self.settings.values.key("Ctrl+W")) {
             self.close_tab(self.active)
         }
     }
@@ -294,7 +306,12 @@ impl Ide {
                     });
                 });
             if overflow {
-                let list = tool(ui, Icon::Down, "Open tabs    Ctrl+Tab", false);
+                let list = tool(
+                    ui,
+                    Icon::Down,
+                    &self.settings.values.hint("Open tabs", "Ctrl+Tab"),
+                    false,
+                );
                 popup(ui, &list, |ui| {
                     ui.set_width(310.);
                     ScrollArea::vertical().max_height(300.).show(ui, |ui| {
@@ -316,7 +333,12 @@ impl Ide {
                 });
             }
             let menu = tool(ui, Icon::More, "Editor actions", false);
-            popup(ui, &menu, |ui| self.editor_actions(ui))
+            popup(ui, &menu, |ui| {
+                ui.set_width(290.);
+                ScrollArea::vertical()
+                    .max_height((ui.ctx().screen_rect().height() - 120.).min(640.))
+                    .show(ui, |ui| self.editor_actions(ui));
+            })
         });
         if let Some(i) = close {
             self.close_tab(i)
@@ -335,13 +357,13 @@ impl Ide {
             );
             ui.add_space(12.);
             ui.allocate_ui_with_layout(vec2(204., 90.), Layout::top_down(Align::Min), |ui| {
-                if action(ui, "Open file…", "Ctrl+O") {
+                if action(ui, "Open file…", self.settings.values.key("Ctrl+O")) {
                     self.pick_file()
                 }
-                if action(ui, "Open folder…", "Ctrl+Shift+O") {
+                if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {
                     self.pick_folder()
                 }
-                if action(ui, "Show project", "Alt+1") {
+                if action(ui, "Show project", self.settings.values.key("Alt+1")) {
                     self.tree = true;
                     self.side = 0
                 }
@@ -361,11 +383,26 @@ impl Ide {
         let gutter = ((d.text.matches('\n').count() + 1).to_string().len() as f32 * size * 0.6
             + 31.)
             .max(54.);
+        let gutter = if self.settings.values.numbers {
+            gutter
+        } else {
+            12.
+        };
         let mut scroll = ScrollArea::both()
             .auto_shrink([false, false])
             .id_salt(("editor", &d.path));
         if let Some(c) = d.jump {
-            let line = d.text.chars().take(c).filter(|c| *c == '\n').count();
+            let (line, col) = d.text.chars().take(c).fold((0usize, 0usize), |(l, x), ch| {
+                if ch == '\n' {
+                    (l + 1, 0)
+                } else {
+                    (l, x + 1)
+                }
+            });
+            let width = ui.fonts(|f| f.glyph_width(&FontId::monospace(size), ' '));
+            scroll = scroll.horizontal_scroll_offset(
+                (col as f32 * width - (ui.available_width() - gutter) * 0.55).max(0.),
+            );
             scroll = scroll.vertical_scroll_offset(line.saturating_sub(5) as f32 * height)
         }
         let rect = ui.available_rect_before_wrap();
@@ -374,20 +411,27 @@ impl Ide {
             UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(gutter, 0.), rect.max)),
         );
         let line = ui.painter().add(Shape::Noop);
+        let marks = ui.painter().add(Shape::Noop);
         let guides = ui.painter().add(Shape::Noop);
         let output = scroll.show(&mut code, |ui| {
             let id = ui.make_persistent_id(&d.path);
-            let mut out = TextEdit::multiline(&mut d.text)
+            let mut view;
+            let buffer: &mut dyn TextBuffer = if d.readonly {
+                view = d.text.as_str();
+                &mut view
+            } else {
+                &mut d.text
+            };
+            let mut out = TextEdit::multiline(buffer)
                 .id(id)
                 .font(FontId::monospace(size))
                 .code_editor()
                 .lock_focus(true)
                 .frame(false)
                 .margin(Margin::symmetric(10., 4.))
-                .interactive(!d.readonly)
                 .desired_width(ui.available_width())
                 .desired_rows((rect.height() / height).floor() as usize)
-                .layouter(&mut |ui, s, _| highlight(ui, s, size, extension))
+                .layouter(&mut |ui, s, _| highlight(ui, s, size, extension, &mut self.plugins))
                 .show(ui);
             if self.focus_edit {
                 out.response.request_focus();
@@ -416,7 +460,7 @@ impl Ide {
             if y.top() > rect.bottom() {
                 break;
             }
-            if n == current {
+            if self.settings.values.current_line && n == current {
                 painter.set(
                     line,
                     Shape::rect_filled(
@@ -426,19 +470,24 @@ impl Ide {
                     ),
                 );
             }
-            painter.text(
-                pos2(numbers.right() - 13., y.center().y),
-                Align2::RIGHT_CENTER,
-                n + 1,
-                FontId::monospace((size - 1.).max(10.)),
-                if n == current {
-                    ink(ui)
-                } else {
-                    tone(ui, 0x657285, 0x8491a2)
-                },
-            );
+            if self.settings.values.numbers {
+                painter.text(
+                    pos2(numbers.right() - 13., y.center().y),
+                    Align2::RIGHT_CENTER,
+                    n + 1,
+                    FontId::monospace((size - 1.).max(10.)),
+                    if n == current {
+                        ink(ui)
+                    } else {
+                        tone(ui, 0x657285, 0x8491a2)
+                    },
+                );
+            }
+            if !self.settings.values.guides {
+                continue;
+            }
             let spaces = row.glyphs.iter().take_while(|g| g.chr == ' ').count();
-            for i in (4..spaces).step_by(4) {
+            for i in (self.settings.values.indent..spaces).step_by(self.settings.values.indent) {
                 let x = out.galley_pos.x + step * i as f32;
                 if x > numbers.right() && x < rect.right() {
                     strokes.push(Shape::line_segment(
@@ -451,11 +500,58 @@ impl Ide {
                 }
             }
         }
+        self.matches
+            .update(&self.search, self.regex, self.case, &d.text);
+        painter.set(
+            marks,
+            Shape::Vec(
+                self.matches
+                    .paint(rows, first, out.galley_pos, rect, d.cursor),
+            ),
+        );
         painter.set(guides, Shape::Vec(strokes));
         painter.vline(
             numbers.right() - 0.5,
             numbers.y_range(),
             chrome::separator(ui),
         );
+        if out.response.secondary_clicked() {
+            if let Some(pos) = out.response.interact_pointer_pos() {
+                d.cursor = out
+                    .galley
+                    .cursor_from_pos(pos - out.galley_pos)
+                    .ccursor
+                    .index;
+                let mut state = out.state.clone();
+                state
+                    .cursor
+                    .set_char_range(Some(text::CCursorRange::one(text::CCursor::new(d.cursor))));
+                state.store(ui.ctx(), out.response.id);
+            }
+        }
+        out.response.context_menu(|ui| {
+            ui.set_width(295.);
+            ScrollArea::vertical()
+                .max_height(400.)
+                .show(ui, |ui| self.editor_actions(ui));
+        });
+        if let Some(pos) = ui.input(|i| {
+            i.pointer
+                .hover_pos()
+                .filter(|p| i.modifiers.ctrl && rect.contains(*p))
+        }) {
+            if ui.ctx().layer_id_at(pos) != Some(ui.layer_id()) {
+                return;
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            if ui.input(|i| i.pointer.primary_clicked()) {
+                self.docs[self.active].cursor = out
+                    .galley
+                    .cursor_from_pos(pos - out.galley_pos)
+                    .ccursor
+                    .index;
+                self.ask("definition");
+            }
+        }
     }
 }

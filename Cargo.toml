@@ -1,3 +1,7 @@
+[workspace]
+members = ["plugin-sdk", "plugins/python","plugins/rust", "plugins/rainbow-brackets"]
+resolver = "2"
+
 [package]
 name = "ferris-forge"
 version = "0.1.0"
@@ -7,6 +11,9 @@ readme = "README.md"
 publish = false
 
 [dependencies]
+forge-plugin = { path = "plugin-sdk" }
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
 eframe = { version = "0.29.1", default-features = false, features = ["default_fonts","wgpu","x11","wayland"] }
 serde_json = "1"
 regex = "1"
@@ -18,6 +25,7 @@ similar = "2"
 kill_tree = "0.2"
 portable-pty = "0.9"
 vt100 = "0.16"
+trash = "5.4.2"
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "22.1", default-features = false, features = ["dx12"] }

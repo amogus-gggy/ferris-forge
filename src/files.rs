@@ -5,27 +5,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn scan(root: &Path) -> Vec<PathBuf> {
-    fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
+pub fn scan(root: &Path, empty: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    fn visit(dir: &Path, out: &mut Vec<PathBuf>, empty: &mut Vec<PathBuf>) {
+        let before = out.len() + empty.len();
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_symlink()
                 || matches!(
                     e.file_name().to_str(),
-                    Some(".git" | "target" | "node_modules" | ".idea")
+                    Some(".git" | ".venv" | "__pycache__" | "target" | "node_modules" | ".idea")
                 )
             {
                 continue;
             }
             if p.is_dir() {
-                visit(&p, out)
+                visit(&p, out, empty)
             } else if p.is_file() {
                 out.push(p)
             }
         }
+        if before == out.len() + empty.len() {
+            empty.push(dir.to_path_buf())
+        }
     }
+    empty.clear();
     let mut paths = vec![];
-    visit(root, &mut paths);
+    visit(root, &mut paths, empty);
+    empty.retain(|p| p != root);
     paths.sort();
     paths
 }
