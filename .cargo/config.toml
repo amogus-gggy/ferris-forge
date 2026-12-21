@@ -1,5 +1,2 @@
-[build]
-jobs = 1
-
 [alias]
 build-plugins = "build --locked --profile plugin --target wasm32-unknown-unknown -p forge-rust -p forge-python -p forge-rainbow-brackets -p forge-git"

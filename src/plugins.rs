@@ -9,7 +9,7 @@ use super::*;
 pub use forge_plugin::Manifest as Info;
 use state::{digest, Grants};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{mpsc, Arc, Mutex},
 };
 
@@ -82,8 +82,11 @@ struct ActionReply {
     generation: u64,
     result: std::result::Result<forge_plugin::Action, String>,
 }
+type LoadResult = std::result::Result<Plugin, String>;
 #[derive(Default)]
 pub struct Plugins {
+    queue: VecDeque<String>,
+    loading: Option<(String, mpsc::Receiver<LoadResult>)>,
     pub dir: PathBuf,
     grants: BTreeMap<String, Grants>,
     syntax: highlighting::Syntax,
@@ -156,6 +159,15 @@ impl Plugins {
                 }
             }
         }
+        self.queue
+            .retain(|name| states.get(name) == self.enabled.get(name));
+        if self
+            .loading
+            .as_ref()
+            .is_some_and(|(name, _)| states.get(name) != self.enabled.get(name))
+        {
+            self.loading = None;
+        }
         self.loaded.retain(|name, p| {
             let keep = states.get(name) == Some(&true);
             if keep {
@@ -189,20 +201,61 @@ impl Plugins {
             return;
         }
         self.errors.remove(name);
-        let candidate = if on {
-            match Plugin::load(&self.dir.join(name)) {
-                Ok(mut p) => {
-                    p.configure(self.grants.get(&p.digest).copied().unwrap_or_default());
-                    Some(p)
-                }
-                Err(e) => {
-                    self.errors.insert(name.into(), e.to_string());
+        if on {
+            if !self.is_loading(name) {
+                self.queue.push_back(name.into());
+            }
+            return;
+        }
+        self.queue.retain(|n| n != name);
+        if self.loading.as_ref().is_some_and(|(n, _)| n == name) {
+            self.loading = None;
+        }
+        self.apply_plugin(name, None);
+    }
+    fn is_loading(&self, name: &str) -> bool {
+        self.loading.as_ref().is_some_and(|(n, _)| n == name)
+            || self.queue.iter().any(|n| n == name)
+    }
+    // Wasmtime already parallelizes compilation within a module.
+    pub fn poll_loads(&mut self, ctx: &Context) {
+        if let Some((name, rx)) = &self.loading {
+            let result = match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
                     return;
                 }
+                Err(_) => Err("Plugin loader stopped".into()),
+                Ok(result) => result,
+            };
+            let name = name.clone();
+            self.loading = None;
+            match result {
+                Ok(mut p) => {
+                    p.configure(self.grants.get(&p.digest).copied().unwrap_or_default());
+                    self.apply_plugin(&name, Some(p));
+                }
+                Err(e) => {
+                    self.errors.insert(name, e);
+                }
             }
-        } else {
-            None
-        };
+        }
+        if let Some(name) = self.queue.pop_front() {
+            let path = self.dir.join(&name);
+            let (tx, rx) = mpsc::channel();
+            let repaint = ctx.clone();
+            std::thread::spawn(move || {
+                let result = Plugin::load(&path).map_err(|e| e.to_string());
+                if tx.send(result).is_ok() {
+                    repaint.request_repaint();
+                }
+            });
+            self.loading = Some((name, rx));
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+    fn apply_plugin(&mut self, name: &str, candidate: Option<Plugin>) {
+        let on = candidate.is_some();
         let previous = self.enabled[name];
         self.enabled.insert(name.into(), on);
         if previous != on {
@@ -317,15 +370,28 @@ impl Plugins {
                     ui.horizontal(|ui| {
                         let label = Label::new(RichText::new(title).strong()).truncate();
                         ui.add_sized([185., 24.], label).on_hover_text(&name);
-                        ui.weak(if loaded { "Active" } else { "Inactive" });
+                        let pending = self.is_loading(&name);
+                        ui.weak(if pending {
+                            "Loading…"
+                        } else if loaded {
+                            "Active"
+                        } else {
+                            "Inactive"
+                        });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
-                                .button(if wanted { "Disable" } else { "Enable" })
+                                .button(if wanted {
+                                    "Disable"
+                                } else if pending {
+                                    "Cancel"
+                                } else {
+                                    "Enable"
+                                })
                                 .clicked()
                             {
-                                self.change(&name, !wanted);
+                                self.change(&name, !wanted && !pending);
                             }
-                            if wanted && ui.button("Reload").clicked() {
+                            if wanted && !pending && ui.button("Reload").clicked() {
                                 self.change(&name, true);
                             }
                         });
@@ -343,7 +409,7 @@ pub fn test_rust(ide: &mut Ide) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let name = tests::install(dir.path(), "rust");
     ide.plugins = Plugins::start(dir.path().into());
-    ide.plugins.change(&name, true);
+    ide.plugins.enable_and_wait(&name);
     ide.plugins
         .configure(
             &name,
@@ -361,7 +427,7 @@ pub fn test_rust(ide: &mut Ide) -> tempfile::TempDir {
 pub fn enable_test_git(ide: &mut Ide) {
     let git = tests::install(&ide.plugins.dir, "git");
     ide.plugins.refresh();
-    ide.plugins.change(&git, true);
+    ide.plugins.enable_and_wait(&git);
     ide.plugins
         .configure(
             &git,
@@ -550,7 +616,7 @@ pub fn test_git() -> (tempfile::TempDir, wasm::Guest) {
     let dir = tempfile::tempdir().unwrap();
     let name = tests::install(dir.path(), "git");
     let mut plugins = Plugins::start(dir.path().into());
-    plugins.change(&name, true);
+    plugins.enable_and_wait(&name);
     assert!(plugins.git().is_none());
     plugins
         .configure(

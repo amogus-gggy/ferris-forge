@@ -64,7 +64,7 @@ fn command(tool: &str, root: &Path) -> Command {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x08000000);
     }
-    c.current_dir(root).env("CARGO_BUILD_JOBS", "1");
+    c.current_dir(root);
     c
 }
 fn load_recents(path: &Path) -> Vec<PathBuf> {

@@ -41,7 +41,7 @@ fn discovery_does_not_load_disabled_modules() {
     let mut p = Plugins::start(tmp.path().to_owned());
     assert_eq!(p.enabled.len(), 1);
     assert!(!p.enabled[&file] && p.errors.is_empty() && p.loaded.is_empty());
-    p.change(&file, true);
+    p.enable_and_wait(&file);
     assert!(p.errors.contains_key(&file) && !p.enabled[&file]);
     fs::write(tmp.path().join("states.json"), "broken").unwrap();
     let p = Plugins::start(tmp.path().to_owned());
@@ -57,12 +57,12 @@ fn hot_plugins() {
     let mut p = Plugins::start(dir.into());
     let src = "def café(): return [1, (2)] # ()";
     assert!(p.spans("py", src).is_empty());
-    p.change(&py, true);
+    p.enable_and_wait(&py);
     assert_eq!(p.spans("py", src)[0], (0, 3, forge_plugin::KEYWORD));
     let rainbow = install(dir, "rainbow_brackets");
     p.scan().unwrap();
     assert!(!p.enabled[&rainbow]);
-    p.change(&rainbow, true);
+    p.enable_and_wait(&rainbow);
     let colors = |p: &Plugins| {
         p.spans("py", src)
             .into_iter()
@@ -72,15 +72,16 @@ fn hot_plugins() {
     assert_eq!(colors(&p), [8, 8, 8, 9, 9, 8]);
     assert_eq!(p.spans("rs", "{let s=\"(\"; // []\n}").len(), 2);
     fs::write(dir.join(&rainbow), b"broken update").unwrap();
-    p.change(&rainbow, true);
+    p.enable_and_wait(&rainbow);
     assert!(p.errors.contains_key(&rainbow));
     assert_eq!(colors(&p).len(), 6);
     install(dir, "rainbow_brackets");
-    p.change(&rainbow, true);
+    p.enable_and_wait(&rainbow);
     assert!(p.errors.is_empty());
     p.change(&py, false);
     drop(p);
     let mut p = Plugins::start(dir.into());
+    p.wait_for_loads();
     assert!(!p.loaded.contains_key(&py));
     assert_eq!(colors(&p).len(), 6);
     p.change(&rainbow, false);
@@ -95,8 +96,8 @@ fn rust_raw_strings_stop_at_their_own_delimiter() {
     let rust = install(tmp.path(), "rust");
     let rainbow = install(tmp.path(), "rainbow_brackets");
     let mut plugins = Plugins::start(tmp.path().into());
-    plugins.change(&rust, true);
-    plugins.change(&rainbow, true);
+    plugins.enable_and_wait(&rust);
+    plugins.enable_and_wait(&rainbow);
     let source = include_str!("chrome.rs");
     let spans = plugins.spans("rs", source);
     let literal = r###"r"\\?\""###;
@@ -180,7 +181,7 @@ fn python_tools() {
     let mut ide = Ide::restore(dir.clone(), file, dir.join("session.json"));
     let py = install(&dir, "python");
     ide.plugins = Plugins::start(dir.clone());
-    ide.plugins.change(&py, true);
+    ide.plugins.enable_and_wait(&py);
     ide.plugins
         .configure(
             &py,
@@ -220,7 +221,7 @@ fn python_tools() {
     assert!(first.job.sections.len() > 3);
     ide.plugins.change(&py, false);
     assert_eq!(frame(&mut ide).job.sections.len(), 1);
-    ide.plugins.change(&py, true);
+    ide.plugins.enable_and_wait(&py);
     ide.plugins
         .configure(
             &py,
@@ -302,7 +303,7 @@ fn actions_and_grants_follow_module_bytes() {
     let rainbow = install(dir, "rainbow_brackets");
     let mut p = Plugins::start(dir.into());
     for name in [&py, &rust, &rainbow] {
-        p.change(name, true);
+        p.enable_and_wait(name);
     }
     let run = |name: &str, id: &str, ext: &str, text: &str| {
         let doc = Document {
@@ -341,9 +342,10 @@ fn actions_and_grants_follow_module_bytes() {
     .unwrap();
     drop(p);
     let mut p = Plugins::start(dir.into());
+    p.wait_for_loads();
     assert!(!p.loaded[&py].info.server.is_empty() && p.loaded[&py].info.commands.is_empty());
     fs::copy(dir.join(&rust), dir.join(&py)).unwrap();
-    p.change(&py, true);
+    p.enable_and_wait(&py);
     assert_eq!(p.loaded[&py].info.language, "rust");
     assert!(p.loaded[&py].info.server.is_empty() && p.loaded[&py].info.workspace.is_empty());
 }
@@ -415,7 +417,7 @@ fn stale_background_result_does_not_restore_disabled_colors() {
     let rust = install(dir.path(), "rust");
     let mut plugins = Plugins::start(dir.path().into());
     let ctx = Context::default();
-    plugins.change(&rust, true);
+    plugins.enable_and_wait(&rust);
     let text = "fn café() {}";
     assert!(plugins.highlights(&ctx, "rs", text).is_empty());
     plugins.change(&rust, false);
@@ -429,4 +431,37 @@ fn stale_background_result_does_not_restore_disabled_colors() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(plugins.highlights(&ctx, "rs", text).is_empty());
+}
+
+impl Plugins {
+    pub(super) fn enable_and_wait(&mut self, name: &str) {
+        self.change(name, true);
+        self.wait_for_loads();
+    }
+    fn wait_for_loads(&mut self) {
+        let ctx = Context::default();
+        let start = Instant::now();
+        while self.loading.is_some() || !self.queue.is_empty() {
+            assert!(start.elapsed().as_secs() < 60);
+            self.poll_loads(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn cancelling_pending_plugin_ignores_late_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = module_name("invalid");
+    fs::write(dir.path().join(&name), b"invalid").unwrap();
+    let mut p = Plugins::start(dir.path().into());
+    let ctx = Context::default();
+    p.change(&name, true);
+    p.change(&name, true);
+    assert_eq!(p.queue.len(), 1);
+    p.poll_loads(&ctx);
+    assert!(p.is_loading(&name) && p.errors.is_empty());
+    p.change(&name, false);
+    p.poll_loads(&ctx);
+    assert!(!p.is_loading(&name) && !p.enabled[&name] && p.errors.is_empty());
 }

@@ -59,7 +59,6 @@ impl Terminal {
         };
         cmd.cwd(root);
         cmd.env("TERM", "xterm-256color");
-        cmd.env("CARGO_BUILD_JOBS", "1");
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(cmd)?;

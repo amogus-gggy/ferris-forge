@@ -142,12 +142,16 @@ impl Ide {
             start.plugins = self.plugins.fresh_workspace();
             *self = start;
         }
+        self.plugins.poll_loads(ctx);
         if self.root.is_none() {
             chrome::theme(ctx, self.light);
             self.start_screen(ctx);
             return;
         }
-        self.switch_language();
+        // Plugin changes already restart the language service after settings.
+        if !self.plugins.language_changed {
+            self.switch_language();
+        }
         self.poll();
         self.git_tick(ctx);
         self.poll_action();
@@ -1462,6 +1466,12 @@ fn wasm_plugins_survive_close_and_reopen_without_project_state() {
     chrome::install_fonts(&ctx);
     let _ = ctx.run(Default::default(), |ctx| ide.draw(ctx));
     assert!(ide.root.is_none() && !ide.trusted && ide.plugins.test.is_empty());
+    let start = Instant::now();
+    while ide.plugins.git().is_none() || !ide.plugins.has_language("rust") {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(10));
+        let _ = ctx.run(Default::default(), |ctx| ide.draw(ctx));
+    }
     ide.open_project(file);
     assert!(!ide.trusted && ide.cargo().is_some() && ide.plugins.cache.is_none());
     assert!(!std::sync::Arc::ptr_eq(

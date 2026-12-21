@@ -16,7 +16,7 @@ cargo run --locked --example install_plugins -- --enable-rust --enable-git
 cargo test --locked -- --test-threads=1
 ```
 
-The repository sets `build.jobs = 1` in [Cargo configuration](.cargo/config.toml). The test thread setting serializes the tests separately. Neither command opens a desktop window.
+The test thread setting serializes the tests separately. Neither command opens a desktop window.
 
 ## Find the right module
 

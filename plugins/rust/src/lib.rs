@@ -8,7 +8,7 @@ export!(
  "server":["rust-analyzer"],
  "actions":[["Find TODO comments","todos"]],
  "server_env":{"RA_NUM_THREADS":"1"},
- "options":{"numThreads":1,"checkOnSave":false,"cargo":{"extraEnv":{"CARGO_BUILD_JOBS":"1"}}},
+ "options":{"numThreads":1,"checkOnSave":false},
  "symbols":["fn","struct","union","trait","enum","impl","mod","type","const","static","macro_rules!"],
  "navigation":[["Parent module","rust-analyzer/parentModule"],["Expand macro","rust-analyzer/expandMacro"],["View HIR","rust-analyzer/viewHir"]],
  "commands":[
