@@ -48,8 +48,8 @@
 ## Проверки без окна
 
 ```sh
-cargo test --locked --offline -j 1 title_menu_and_tabs
-cargo test --locked --offline -j 1 render_workspace -- --ignored
+cargo test --locked --offline title_menu_and_tabs
+cargo test --locked --offline render_workspace -- --ignored
 ```
 
 Первый тест воспроизводит щелчки мыши по меню и вкладкам. Второй требует графический адаптер wgpu и сохраняет кадры в target/preview-*.png. Он использует исходники самой IDE, временную сессию и тестовые метаданные Cargo. Снимки показывают тёмную и светлую темы, диалог доверия, вывод, узкую компоновку, переполненную полосу вкладок и пустой редактор. Реальные системные события перемещения и изменения размера окна требуют отдельной проверки. Подробности о терминале собраны в [terminal.md](terminal.md).

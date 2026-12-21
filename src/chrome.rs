@@ -437,7 +437,7 @@ impl Ide {
                 self.close_project()
             }
         });
-        if wide {
+        if wide && self.plugins.git().is_some() {
             if let Some(branch) = &self.branch {
                 let size = measure(ui, branch).min(120.);
                 let (r, button) = ui.allocate_exact_size(vec2(size + 46., 28.), Sense::click());
@@ -814,13 +814,14 @@ impl Ide {
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    if tool(
-                        ui,
-                        Icon::Branch,
-                        &self.settings.values.hint("Git", "Alt+9"),
-                        self.tree && self.side == 4,
-                    )
-                    .clicked()
+                    if self.plugins.git().is_some()
+                        && tool(
+                            ui,
+                            Icon::Branch,
+                            &self.settings.values.hint("Git", "Alt+9"),
+                            self.tree && self.side == 4,
+                        )
+                        .clicked()
                     {
                         self.toggle_git()
                     }

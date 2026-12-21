@@ -3,7 +3,7 @@ mod rust_literals;
 use forge_plugin::*;
 use std::sync::LazyLock;
 export!(
-    r#"{"name":"Rainbow Brackets","extensions":["rs","py","pyw","pyi","toml","json","js","ts","c","cpp","h"]}"#,
+    r#"{"name":"Rainbow Brackets","actions":[["Count colored brackets","count"]],"extensions":["rs","py","pyw","pyi","toml","json","js","ts","c","cpp","h"]}"#,
     highlight
 );
 fn highlight(ext: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
@@ -54,4 +54,11 @@ fn highlight(ext: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
             bracket(m.start(), m.as_str())
         }
     }
+}
+
+actions!(count);
+fn count(doc: Document) -> Action {
+    let mut total = 0;
+    highlight(&doc.extension, &doc.text, &mut |_, _, _| total += 1);
+    Action::Message(format!("{total} colored brackets"))
 }

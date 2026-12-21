@@ -53,3 +53,11 @@ fn highlight(_: &str, s: &str, emit: &mut dyn FnMut(usize, usize, u32)) {
         }
     }
 }
+
+actions!(finish_line);
+fn finish_line(mut doc: Document) -> Action {
+    if !doc.text.is_empty() && !doc.text.ends_with('\n') {
+        doc.text.push('\n');
+    }
+    Action::Replace(doc.text)
+}

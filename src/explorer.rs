@@ -254,7 +254,9 @@ impl Ide {
                 0 => {
                     let target = self.project.reveal.take();
                     let mut tree = Tree {
-                        badges: (self.trusted && self.settings.values.git_badges)
+                        badges: (self.trusted
+                            && self.plugins.git().is_some()
+                            && self.settings.values.git_badges)
                             .then_some(&self.git),
                         command: None,
                         target: target.as_deref(),
@@ -262,6 +264,7 @@ impl Ide {
                             paste: self.project.can_paste(),
                             rust: self.cargo().is_some(),
                             python: self.plugins.has_language("python"),
+                            git: self.plugins.git().is_some(),
                         },
                         active: self.docs.get(self.active).map(|d| d.path.as_path()),
                         collapse,

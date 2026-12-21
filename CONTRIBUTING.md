@@ -9,12 +9,14 @@ Follow the [build prerequisites](README.md#build-and-run). Install the stable Ru
 ```sh
 rustup toolchain install stable --profile minimal --component rustfmt,clippy,rust-src,rust-analyzer
 git switch -c fix/describe-the-change
-cargo build --workspace --locked
-cargo run --locked --example install_plugins -- --enable-rust
+rustup target add wasm32-unknown-unknown
+cargo build-plugins
+cargo build --locked
+cargo run --locked --example install_plugins -- --enable-rust --enable-git
 cargo test --locked -- --test-threads=1
 ```
 
-The repository sets `build.jobs = 1` in [Cargo configuration](.cargo/config.toml). The test thread setting serializes the tests separately. Neither command opens a desktop window.
+The test thread setting serializes the tests separately. Neither command opens a desktop window.
 
 ## Find the right module
 
@@ -27,7 +29,8 @@ The repository sets `build.jobs = 1` in [Cargo configuration](.cargo/config.toml
 | Tabs, highlighting, project tree and Cargo targets | [editor.rs](src/editor.rs), [explorer.rs](src/explorer.rs) |
 | Source navigation, search and Rust support | [navigation.rs](src/navigation.rs), [search.rs](src/search.rs), [Rust plugin](plugins/rust/src/lib.rs) |
 | Language server, processes and terminal | [lsp.rs](src/lsp.rs), [run.rs](src/run.rs), [terminal.rs](src/terminal.rs) |
-| Native plugin loader, ABI and integration tests | [plugins.rs](src/plugins.rs), [SDK](plugin-sdk/src/lib.rs), [plugin_tests.rs](src/plugin_tests.rs) |
+| Wasm runtime, loader, ABI and integration tests | [wasm.rs](src/wasm.rs), [highlighting.rs](src/highlighting.rs), [plugins.rs](src/plugins.rs), [SDK](plugin-sdk/src/lib.rs), [plugin_tests.rs](src/plugin_tests.rs) |
+| Git commands, status parsing and desktop bridge | [Git plugin](plugins/git/src/lib.rs), [Git host](src/git.rs), [panel](src/git_ui.rs) |
 | Offscreen rendering | [render_test.rs](src/render_test.rs) |
 
 ## Verify a change
@@ -41,10 +44,10 @@ cargo test --locked -- ui::tests::cross_crate --ignored --exact
 cargo test --locked -- ui::render_test::render_workspace --ignored --exact
 ```
 
-- **Language services** require `rust-analyzer`, `rust-src`, Cargo and a native linker. The cross-crate test loads the Rust library, creates two temporary packages, follows a definition, previews source, checks callers and code actions, renames a public function and runs the chosen test twice. A failing sibling test must remain filtered out.
+- **Language services** require `rust-analyzer`, `rust-src`, Cargo and a native linker. The cross-crate test loads the Rust Wasm module, creates two temporary packages, follows a definition, previews source, checks callers and code actions, renames a public function and runs the chosen test twice. A failing sibling test must remain filtered out.
 - **Rendering** needs a wgpu adapter. Linux CI uses Mesa Lavapipe. Review the resulting `target/preview-*.png` files for clipping, focus indicators and contrast. The test renders without creating a window. It does not verify the host window manager or IME.
 - **Terminal** changes can be checked independently with `cargo test --locked shell_roundtrip`. Keep test input independent of the developer’s home directory and shell configuration.
-- **Native plugins** require `cargo build --workspace --locked` before `cargo test --locked -- plugins:: --include-ignored --test-threads=1`. The Python test uses `python` on PATH with `python-lsp-server[autopep8,pyflakes]`. See the [plugin guide](slop_docs/plugins.md) for setup.
+- **Wasm plugins** require `cargo build-plugins` before `cargo test --locked -- plugins:: --include-ignored --test-threads=1`. Run `cargo test --locked -p forge-git -p forge-plugin` for guest-side tests and `cargo test --locked -- git:: --include-ignored --test-threads=1` for the desktop Git bridge. The Python test uses `python` on PATH with `python-lsp-server[autopep8,pyflakes]`. See the [plugin guide](slop_docs/plugins.md) for setup.
 - **Dependencies** should include the corresponding `Cargo.lock` change. After the dependencies are cached, add `--offline` to Cargo commands to verify local operation.
 
 [GitHub Actions](.github/workflows/ci.yml) builds the executable and runs the editor, shell and language service tests on Linux x64, Windows x64 with MSVC and macOS ARM64. Linux also checks formatting and offscreen rendering.
@@ -60,4 +63,4 @@ cargo test --locked -- ui::render_test::render_workspace --ignored --exact
 
 Explain what changed, how to reproduce the old behavior and what you verified. Include the OS, toolchain and commands you ran. For interface changes, add a screenshot or describe the interaction. Call out any untested platform or migration risk so reviewers can focus their checks.
 
-For changes to the Git panel or keymap, inspect the offscreen renders in `target/preview-git.png`, `target/preview-settings.png` and `target/preview-settings-small.png`. The Git integration test uses a temporary working tree and a local bare remote.
+For changes to the Git panel or keymap, inspect the offscreen renders in `target/preview-git.png`, `target/preview-settings.png` and `target/preview-settings-small.png`. Check `target/preview-plugins.png` after changing module controls. The Git integration test uses a temporary working tree and a local bare remote.

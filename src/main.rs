@@ -14,6 +14,7 @@ mod search;
 mod settings;
 mod terminal;
 mod ui;
+mod wasm;
 use eframe::egui::*;
 use files::*;
 use serde_json::{json, Value};
@@ -63,7 +64,7 @@ fn command(tool: &str, root: &Path) -> Command {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x08000000);
     }
-    c.current_dir(root).env("CARGO_BUILD_JOBS", "1");
+    c.current_dir(root);
     c
 }
 fn load_recents(path: &Path) -> Vec<PathBuf> {
@@ -187,7 +188,6 @@ impl Ide {
             .as_deref()
             .map(|root| scan(root, &mut project.empty))
             .unwrap_or_default();
-        let branch = root.as_deref().and_then(read_branch);
         Self {
             files,
             project,
@@ -196,7 +196,7 @@ impl Ide {
             plugins: Default::default(),
             analyzer: String::new(),
             idle_server: None,
-            branch,
+            branch: None,
             run_choice: saved["command"].as_u64().unwrap_or(0).min(6) as usize,
             forward: vec![],
             root,
@@ -333,9 +333,11 @@ impl Ide {
             .map(Path::to_path_buf)
             .unwrap_or_else(data_dir);
         let mut next = Self::new_in(Some(p), dir);
-        next.plugins = std::mem::take(&mut self.plugins);
-        next.plugins.last_task = false;
-        next.plugins.test.clear();
+        next.plugins = if self.root.is_some() {
+            self.plugins.fresh_workspace()
+        } else {
+            std::mem::take(&mut self.plugins)
+        };
         *self = next;
     }
     fn open_recent(&mut self, p: PathBuf) {

@@ -16,6 +16,7 @@ fn highlight(
 ) -> std::sync::Arc<Galley> {
     let dark = ui.visuals().dark_mode;
     let scale = ui.ctx().pixels_per_point();
+    plugins.poll_syntax(extension, s);
     if let Some((ext, zoom, theme, ppp, g)) = &plugins.cache {
         if ext == extension && *zoom == size && *theme == dark && *ppp == scale && g.job.text == s {
             return g.clone();
@@ -66,7 +67,7 @@ fn highlight(
             },
         )
     };
-    let spans = plugins.spans(extension, s);
+    let spans = plugins.highlights(ui.ctx(), extension, s);
     let mut it = spans.iter().copied().peekable();
     let mut pos = 0;
     let mut append = |end: usize, color| {
@@ -190,6 +191,7 @@ impl Ide {
                 }
             }
         }
+        self.document_actions(ui);
         if action(ui, "Rename…", self.settings.values.key("Shift+F6")) {
             self.rename_open = true;
             self.focus_edit = false

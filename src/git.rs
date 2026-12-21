@@ -11,24 +11,10 @@ use std::{
 };
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
-    File(String, bool),
-    Commit(String),
-    History(String),
-    Blame(String),
-}
-#[derive(Default)]
-struct Snapshot {
-    files: BTreeMap<String, [char; 2]>,
-    head: String,
-    branch: String,
-    tracking: String,
-    branches: Vec<String>,
-    log: Vec<String>,
-    stashes: Vec<String>,
-    remotes: Vec<String>,
-}
+#[path = "../plugins/git/src/protocol.rs"]
+mod protocol;
+use protocol::{Operation, Snapshot, Target};
+
 #[derive(Default)]
 pub struct View {
     target: Option<Target>,
@@ -72,30 +58,24 @@ impl View {
 
 #[derive(Default)]
 struct Job {
-    args: Vec<String>,
+    op: Operation,
     input: Option<String>,
-    target: Option<Target>,
-    touches_worktree: bool,
-    clear_message: bool,
 }
 impl Job {
-    fn command(args: &[&str]) -> Self {
-        Self {
-            args: args.iter().map(|s| s.to_string()).collect(),
-            ..Default::default()
-        }
+    fn new(op: Operation) -> Self {
+        Self { op, input: None }
     }
     fn view(target: Target) -> Self {
-        Self {
-            target: Some(target),
-            ..Default::default()
-        }
+        Self::new(Operation::View(target))
     }
-    fn worktree(args: &[&str]) -> Self {
-        Self {
-            touches_worktree: true,
-            ..Self::command(args)
-        }
+    fn touches_worktree(&self) -> bool {
+        matches!(
+            self.op,
+            Operation::Switch(..)
+                | Operation::Pull(..)
+                | Operation::Stash
+                | Operation::ApplyStash(_)
+        )
     }
 }
 struct Reply {
@@ -166,177 +146,142 @@ fn execute(root: &Path, args: &[String], input: Option<&str>) -> Result<Vec<u8>>
     write.map_err(|e| e.to_string())?;
     Ok(output.stdout)
 }
-fn read(root: &Path, args: &[&str]) -> Result<String> {
-    let bytes = execute(root, &Job::command(args).args, None)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-fn snapshot(root: &Path) -> Result<Snapshot> {
-    let raw = execute(
-        root,
-        &Job::command(&[
+fn plan(provider: &wasm::Guest, op: &Operation, context: usize) -> Result<Vec<Vec<String>>> {
+    use Operation::*;
+    let commands: Vec<Vec<String>> = provider
+        .lock()
+        .map_err(|_| "Git plugin stopped")?
+        .request("forge_git_plan_v2", &(op, context))?;
+    // The host chooses the executable, cwd and allowed operation. In particular
+    // refreshes, badge updates and previews can never request a push or commit.
+    let verbs: &[&str] = match op {
+        Refresh => &[
             "status",
-            "--porcelain=v1",
-            "--branch",
-            "--no-renames",
-            "-z",
-            "--untracked-files=all",
-        ])
-        .args,
-        None,
-    )?;
-    let mut repo = Snapshot::default();
-    for entry in raw.split(|b| *b == 0).filter(|r| r.len() > 3) {
-        let Ok(path) = std::str::from_utf8(&entry[3..]) else {
-            return Err("The repository contains a non-UTF-8 path.".into());
-        };
-        if entry.starts_with(b"## ") {
-            repo.tracking = path.into();
-            repo.branch = path
-                .trim_start_matches("No commits yet on ")
-                .split("...")
-                .next()
-                .unwrap_or_default()
-                .to_string();
-        } else {
-            repo.files
-                .insert(path.into(), [entry[0] as char, entry[1] as char]);
-        }
-    }
-    let list = |args: &[&str]| {
-        read(root, args)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+            "rev-parse",
+            "log",
+            "for-each-ref",
+            "remote",
+            "stash",
+        ],
+        View(Target::File(_, false)) => &["diff", "ls-files"],
+        View(Target::File(_, true) | Target::ProjectDiff(_)) | Check => &["diff"],
+        View(Target::Commit(_)) => &["show"],
+        View(Target::History(_) | Target::ProjectHistory(_)) => &["log"],
+        View(Target::Blame(_)) => &["blame"],
+        Init => &["init"],
+        Stage(_) => &["add"],
+        Unstage(_, true) => &["rm"],
+        Unstage(_, false) => &["restore"],
+        Hunk(_) => &["apply"],
+        Commit(_) => &["commit"],
+        Switch(..) => &["switch"],
+        Fetch(_) => &["fetch"],
+        Pull(..) => &["pull"],
+        Push(..) => &["push"],
+        Stash | ApplyStash(_) => &["stash"],
     };
-    repo.head = read(root, &["rev-parse", "--verify", "HEAD"])
-        .unwrap_or_default()
-        .trim()
-        .into();
-    repo.log = list(&[
-        "log",
-        "-120",
-        "--date=short",
-        "--format=%h%x09%an%x09%ad%x09%s",
-    ]);
-    repo.branches = list(&["for-each-ref", "--format=%(refname:short)", "refs/heads/"]);
-    repo.remotes = list(&["remote"]);
-    repo.stashes = list(&["stash", "list", "--format=%gd%x09%s"]);
-    Ok(repo)
+    if commands.len() != verbs.len()
+        || commands.iter().zip(verbs).any(|(args, verb)| {
+            args.first().map(String::as_str) != Some(*verb)
+                || args.len() > 32
+                || args.iter().any(|a| a.contains('\0'))
+        })
+    {
+        return Err("Unexpected Git command plan".into());
+    }
+    if matches!(op, Refresh)
+        && (commands[4].len() != 1 || commands[5].get(1).map(String::as_str) != Some("list"))
+    {
+        return Err("Expected read-only Git queries".into());
+    }
+    Ok(commands)
 }
-
-fn preview(root: &Path, target: Target, context: usize) -> Result<View> {
-    let lines = format!("--unified={context}");
-    let text = match &target {
-        Target::File(path, staged) => {
-            let mut args = vec![
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                &lines,
-            ];
-            if *staged {
-                args.push("--cached")
-            }
-            args.extend(["--", path]);
-            let mut text = String::from_utf8(execute(root, &Job::command(&args).args, None)?)
-                .map_err(|_| "Cannot stage hunks from non-UTF-8 content.".to_string())?;
-            if !staged
-                && text.is_empty()
-                && read(
-                    root,
-                    &["ls-files", "--others", "--exclude-standard", "--", path],
-                )
-                .is_ok_and(|s| !s.is_empty())
+fn snapshot(root: &Path, provider: &wasm::Guest) -> Result<Snapshot> {
+    let queries = plan(provider, &Operation::Refresh, 0)?;
+    let mut results = <[String; 6]>::default();
+    for (i, args) in queries.iter().enumerate() {
+        let bytes = execute(root, args, None);
+        results[i] = if i == 0 {
+            String::from_utf8(bytes?).map_err(|_| "The repository contains a non-UTF-8 path.")?
+        } else {
+            // An unborn repository has no HEAD or history yet.
+            String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
+        };
+    }
+    provider
+        .lock()
+        .map_err(|_| "Git plugin stopped")?
+        .request("forge_git_status_v2", &results)
+}
+fn preview(root: &Path, target: Target, commands: &[Vec<String>]) -> Result<View> {
+    let bytes = execute(root, &commands[0], None)?;
+    let mut text = if let Target::File(..) = target {
+        String::from_utf8(bytes).map_err(|_| "Cannot stage hunks from non-UTF-8 content.")?
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    if let Target::File(path, false) = &target {
+        if text.is_empty() && execute(root, &commands[1], None).is_ok_and(|s| !s.is_empty()) {
+            let p = root.join(path);
+            if !p.is_symlink() && p.is_file() && p.canonicalize().is_ok_and(|p| p.starts_with(root))
             {
-                let p = root.join(path);
-                if !p.is_symlink() && p.is_file() {
-                    let mut buf = vec![];
-                    fs::File::open(p)
-                        .and_then(|f| f.take(1_000_000).read_to_end(&mut buf))
-                        .map_err(|e| e.to_string())?;
-                    if buf.contains(&0) {
-                        text = "Binary file".into()
-                    } else {
-                        text = String::from("New file\n");
-                        for line in String::from_utf8_lossy(&buf).lines() {
-                            text.push('+');
-                            text.push_str(line);
-                            text.push('\n')
-                        }
+                let mut buf = vec![];
+                fs::File::open(p)
+                    .and_then(|f| f.take(1_000_000).read_to_end(&mut buf))
+                    .map_err(|e| e.to_string())?;
+                if buf.contains(&0) {
+                    text = "Binary file".into()
+                } else {
+                    text = String::from("New file\n");
+                    for line in String::from_utf8_lossy(&buf).lines() {
+                        text.push('+');
+                        text.push_str(line);
+                        text.push('\n')
                     }
                 }
             }
-            text
         }
-        Target::Commit(id) => read(
-            root,
-            &[
-                "show",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--format=medium",
-                &lines,
-                id,
-            ],
-        )?,
-        Target::History(path) => read(
-            root,
-            &[
-                "log",
-                "--follow",
-                "--format=%h  %ad  %an  %s",
-                "--date=short",
-                "-150",
-                "--",
-                path,
-            ],
-        )?,
-        Target::Blame(path) => read(root, &["blame", "--date=short", "--", path])?,
-    };
+    }
     if text.len() > 4 * 1024 * 1024 {
         return Err("Diff exceeds 4 MiB. Narrow the selection.".into());
     }
     Ok(View::new(target, text))
 }
-fn perform(root: &Path, job: Job, context: usize) -> Result<Reply> {
-    if !root.join(".git").exists() && job.args.first().map(String::as_str) != Some("init") {
+fn perform(root: &Path, job: Job, context: usize, provider: &wasm::Guest) -> Result<Reply> {
+    if !root.join(".git").exists() && !matches!(job.op, Operation::Init) {
         return Err("Open the root of a Git repository or initialize one here.".into());
     }
-    if let Some(target) = job.target {
-        return Ok(Reply {
-            view: Some(preview(root, target, context)?),
-            snapshot: None,
-            message: String::new(),
-            reset: false,
-            changed: false,
-        });
-    }
-    let message = if let Some(name) = job.args.first() {
-        let output = execute(root, &job.args, job.input.as_deref())?;
-        let line = String::from_utf8_lossy(&output)
+    let mut message = String::new();
+    if !matches!(job.op, Operation::Refresh) {
+        let commands = plan(provider, &job.op, context)?;
+        if let Operation::View(target) = job.op {
+            return Ok(Reply {
+                view: Some(preview(root, target, &commands)?),
+                snapshot: None,
+                message,
+                reset: false,
+                changed: false,
+            });
+        }
+        let args = &commands[0];
+        let output = execute(root, args, job.input.as_deref())?;
+        message = String::from_utf8_lossy(&output)
             .lines()
             .next()
             .unwrap_or("")
             .to_owned();
-        if line.is_empty() {
-            format!("git {name} completed")
-        } else {
-            line
+        if message.is_empty() {
+            message = format!("git {} completed", args[0])
         }
-    } else {
-        String::new()
-    };
+    }
     Ok(Reply {
-        snapshot: Some(snapshot(root)?),
+        snapshot: Some(snapshot(root, provider)?),
         view: None,
         message,
-        reset: job.clear_message,
-        changed: job.touches_worktree,
+        reset: matches!(job.op, Operation::Commit(_)),
+        changed: job.touches_worktree(),
     })
 }
-
 impl Git {
     pub fn invalidate(&mut self) {
         self.updated = None;
@@ -355,13 +300,7 @@ impl Git {
         }
         self.ask(
             format!("Push local {b} to {}/{b} and set upstream?", self.remote),
-            Job::command(&[
-                "push",
-                "--set-upstream",
-                "--",
-                &self.remote,
-                &format!("refs/heads/{b}:refs/heads/{b}"),
-            ]),
+            Job::new(Operation::Push(self.remote.clone(), b.clone())),
         );
     }
     fn refreshing(&self) -> bool {
@@ -370,6 +309,18 @@ impl Git {
 }
 
 impl Ide {
+    pub fn project_git(&mut self, path: String, history: bool) {
+        if self.plugins.git().is_none() {
+            return;
+        }
+        self.open_git(0);
+        let target = if history {
+            Target::ProjectHistory(path)
+        } else {
+            Target::ProjectDiff(path)
+        };
+        self.git_start(Job::view(target))
+    }
     pub fn toggle_git(&mut self) {
         if self.tree && self.side == 4 {
             self.tree = false
@@ -378,12 +329,19 @@ impl Ide {
         }
     }
     pub fn open_git(&mut self, tab: usize) {
+        if self.plugins.git().is_none() {
+            self.show_plugins();
+            return;
+        }
         self.tree = true;
         self.side = 4;
         self.git.tab = tab;
         self.git.invalidate();
     }
     fn git_start(&mut self, job: Job) {
+        let Some(provider) = self.plugins.git() else {
+            return;
+        };
         if !self.trusted {
             self.confirm = true;
             return;
@@ -392,41 +350,60 @@ impl Ide {
             self.git.failure = "Wait for the running Git operation.".into();
             return;
         }
-        if job.touches_worktree
+        if job.touches_worktree()
             && (self.task.is_some() || self.docs.iter().any(|d| d.dirty() || d.conflict))
         {
             self.git.failure =
                 "Save or resolve changed buffers and stop active tasks first.".into();
             return;
         }
-        if job.args.first().is_some_and(|s| s == "apply") && self.docs.iter().any(|d|d.dirty() && matches!(self.git.view.as_ref().and_then(|v|v.target.as_ref()),Some(Target::File(p,false)) if self.root_path().join(p)==d.path)) {self.git.failure="Save this file before staging hunks.".into();return;}
-        if job.args.first().is_some_and(|s| s == "add")
-            && self.docs.iter().filter(|d| d.dirty()).any(|d| {
-                job.args.len() == 2
-                    || job
-                        .args
-                        .iter()
-                        .skip(2)
-                        .any(|p| self.root_path().join(p) == d.path)
-            })
-        {
-            self.git.failure = "Save edited buffers before staging.".into();
-            return;
+        if matches!(job.op, Operation::Hunk(false)) {
+            if let Some(Target::File(path, false)) =
+                self.git.view.as_ref().and_then(|v| v.target.as_ref())
+            {
+                if self
+                    .docs
+                    .iter()
+                    .any(|d| d.dirty() && self.root_path().join(path) == d.path)
+                {
+                    self.git.failure = "Save this file before staging hunks.".into();
+                    return;
+                }
+            }
+        }
+        if let Operation::Stage(path) = &job.op {
+            if self.docs.iter().any(|d| {
+                d.dirty()
+                    && path
+                        .as_ref()
+                        .is_none_or(|p| self.root_path().join(p) == d.path)
+            }) {
+                self.git.failure = "Save edited buffers before staging.".into();
+                return;
+            }
         }
         let root = self.root_path().to_path_buf();
         let context = self.settings.values.git_context;
         let (tx, rx) = mpsc::channel();
         self.git.rx = Some(rx);
         self.git.failure.clear();
-        if !job.args.is_empty() {
+        if !matches!(job.op, Operation::View(_) | Operation::Refresh) {
             self.git.notice.clear();
             self.git.view = None
         }
         std::thread::spawn(move || {
-            let _ = tx.send(perform(&root, job, context));
+            let _ = tx.send(perform(&root, job, context, &provider));
         });
     }
     pub fn git_tick(&mut self, ctx: &Context) {
+        if self.plugins.git().is_none() {
+            if self.side == 4 {
+                self.side = 0;
+            }
+            self.branch = None;
+            self.git = Git::default();
+            return;
+        }
         if !self.trusted {
             return;
         }
@@ -514,10 +491,15 @@ impl Git {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires forge_git.wasm"]
     fn stage_and_reverse_hunks_then_push_to_local_remote() {
+        let (_plugins, provider) = plugins::test_git();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let run = |args: &[&str]| read(root, args).unwrap();
+        let run = |args: &[&str]| {
+            let words = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            String::from_utf8(execute(root, &words, None).unwrap()).unwrap()
+        };
         run(&["init", "-b", "main"]);
         for (k, v) in [
             ("user.name", "Forge Tests"),
@@ -530,31 +512,38 @@ mod tests {
         let path = "demo [1].txt";
         let original = (0..25).map(|i| format!("line {i}\n")).collect::<String>();
         fs::write(root.join(path), &original).unwrap();
-        let apply = |job: Job| execute(root, &job.args, job.input.as_deref()).unwrap();
+        let apply = |job: Job| perform(root, job, 3, &provider).unwrap();
         apply(ui::file_job(path, false, true));
         apply(ui::file_job(path, true, true));
-        assert_eq!(snapshot(root).unwrap().files[path], ['?', '?']);
+        assert_eq!(snapshot(root, &provider).unwrap().files[path], ['?', '?']);
         apply(ui::file_job(path, false, true));
         run(&["commit", "-m", "initial"]);
         let first = original.replace("line 0\n", "first\n");
         fs::write(root.join(path), first.replace("line 24\n", "last\n")).unwrap();
-        let diff = |staged| preview(root, Target::File(path.into(), staged), 3).unwrap();
+        let diff = |staged| {
+            apply(Job::view(Target::File(path.into(), staged)))
+                .view
+                .unwrap()
+        };
         let view = diff(false);
         assert_eq!(view.hunks.len(), 2);
         apply(ui::hunk_job(&view, 0, false));
         assert_eq!(run(&["show", &format!(":{path}")]), first);
-        assert_eq!(snapshot(root).unwrap().files[path], ['M', 'M']);
+        assert_eq!(snapshot(root, &provider).unwrap().files[path], ['M', 'M']);
         apply(ui::hunk_job(&diff(true), 0, true));
         assert!(diff(true).text.is_empty());
         apply(ui::hunk_job(&view, 0, false));
-        perform(root, Job::command(&["commit", "-m", "first edit"]), 3).unwrap();
+        apply(Job {
+            op: Operation::Commit(false),
+            input: Some("first edit".into()),
+        });
         assert_eq!(run(&["show", &format!("HEAD:{path}")]), first);
         assert!(diff(false).text.contains("+last"));
         let remote = tempfile::tempdir().unwrap();
         run(&["init", "--bare", remote.path().to_str().unwrap()]);
         run(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
         let mut g = Git {
-            repo: snapshot(root).unwrap(),
+            repo: snapshot(root, &provider).unwrap(),
             remote: "origin".into(),
             ..Default::default()
         };
