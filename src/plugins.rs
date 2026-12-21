@@ -311,7 +311,7 @@ impl Ide {
         };
         let path = &doc.path;
         let path = path
-            .strip_prefix(&self.root)
+            .strip_prefix(self.root_path())
             .unwrap_or(path)
             .to_string_lossy();
         let path = if path.starts_with('-') {

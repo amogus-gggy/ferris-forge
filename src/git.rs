@@ -399,16 +399,21 @@ impl Ide {
                 "Save or resolve changed buffers and stop active tasks first.".into();
             return;
         }
-        if job.args.first().is_some_and(|s| s == "apply") && self.docs.iter().any(|d|d.dirty() && matches!(self.git.view.as_ref().and_then(|v|v.target.as_ref()),Some(Target::File(p,false)) if self.root.join(p)==d.path)) {self.git.failure="Save this file before staging hunks.".into();return;}
+        if job.args.first().is_some_and(|s| s == "apply") && self.docs.iter().any(|d|d.dirty() && matches!(self.git.view.as_ref().and_then(|v|v.target.as_ref()),Some(Target::File(p,false)) if self.root_path().join(p)==d.path)) {self.git.failure="Save this file before staging hunks.".into();return;}
         if job.args.first().is_some_and(|s| s == "add")
             && self.docs.iter().filter(|d| d.dirty()).any(|d| {
-                job.args.len() == 2 || job.args.iter().skip(2).any(|p| self.root.join(p) == d.path)
+                job.args.len() == 2
+                    || job
+                        .args
+                        .iter()
+                        .skip(2)
+                        .any(|p| self.root_path().join(p) == d.path)
             })
         {
             self.git.failure = "Save edited buffers before staging.".into();
             return;
         }
-        let root = self.root.clone();
+        let root = self.root_path().to_path_buf();
         let context = self.settings.values.git_context;
         let (tx, rx) = mpsc::channel();
         self.git.rx = Some(rx);
@@ -440,7 +445,9 @@ impl Ide {
                         self.git.badges = repo
                             .files
                             .iter()
-                            .map(|(p, [x, y])| (self.root.join(p), if *y != ' ' { *y } else { *x }))
+                            .map(|(p, [x, y])| {
+                                (self.root_path().join(p), if *y != ' ' { *y } else { *x })
+                            })
                             .collect();
                         if !repo.remotes.contains(&self.git.remote) {
                             self.git.remote = repo
@@ -465,7 +472,7 @@ impl Ide {
                     }
                     if reply.changed {
                         self.refresh_project();
-                        self.branch = read_branch(&self.root);
+                        self.branch = read_branch(self.root_path());
                         self.tick = Instant::now() - Duration::from_secs(3);
                         self.hits.clear();
                         self.preview.clear();
@@ -477,7 +484,7 @@ impl Ide {
         }
         let visible = self.tree && self.side == 4;
         if self.git.confirm.is_none()
-            && self.root.join(".git").exists()
+            && self.root_path().join(".git").exists()
             && (visible || self.settings.values.git_badges)
             && (self.git.updated.is_none()
                 || self.settings.values.git_refresh

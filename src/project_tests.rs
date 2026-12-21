@@ -26,7 +26,7 @@ fn execute(ide: &mut Ide, path: &Path, action: Action, name: &str) -> io::Result
 #[test]
 fn create_move_and_rename_keep_open_drafts() {
     let (_tmp, mut ide) = setup();
-    let root = ide.root.clone();
+    let root = ide.root.clone().unwrap();
     let folder = root.join("new dir");
     execute(&mut ide, &root, Folder, "new dir").unwrap();
     assert!(ide.project.empty.contains(&folder));
@@ -53,7 +53,7 @@ fn create_move_and_rename_keep_open_drafts() {
 #[test]
 fn copy_cut_find_and_trust() {
     let (_tmp, mut ide) = setup();
-    let root = ide.root.clone();
+    let root = ide.root.clone().unwrap();
     let src = root.join("src");
     execute(&mut ide, &src, Duplicate, "backup").unwrap();
     assert!(root.join("backup/sample.rs").is_file());
@@ -130,7 +130,7 @@ fn right_click_targets_the_clicked_row() {
     let _ = click(&mut ide, label(&menu, "Rename…"), PointerButton::Primary);
     assert_eq!(
         ide.project.dialog.as_ref().unwrap().path,
-        ide.root.join("src/sample.rs")
+        ide.root_path().join("src/sample.rs")
     );
     assert!(ide.docs[ide.active].path.ends_with("other.txt"));
     let _ = frame(&mut ide, vec![Event::Text("moved.rs".into())]);
@@ -144,8 +144,8 @@ fn right_click_targets_the_clicked_row() {
             repeat: false,
         }],
     );
-    assert!(ide.root.join("src/moved.rs").is_file());
-    assert!(!ide.root.join("src/sample.rs").exists());
+    assert!(ide.root_path().join("src/moved.rs").is_file());
+    assert!(!ide.root_path().join("src/sample.rs").exists());
     let _ = frame(&mut ide, vec![]);
     let menu = click(&mut ide, pos2(90., 330.), PointerButton::Secondary);
     label(&menu, "New");

@@ -13,12 +13,15 @@ impl eframe::App for Ide {
 }
 impl Ide {
     pub(crate) fn poll(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         if self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
-            self.branch = read_branch(&self.root);
+            self.branch = read_branch(&root);
             for d in &mut self.docs {
                 if let Ok(mut fresh) = Doc::load(&d.path) {
-                    fresh.readonly |= !d.path.starts_with(&self.root);
+                    fresh.readonly |= !d.path.starts_with(&root);
                     if d.raw != fresh.raw {
                         if d.dirty() || !self.settings.values.auto_reload {
                             d.conflict = true
@@ -78,7 +81,7 @@ impl Ide {
                                 for span in v["message"]["spans"].as_array().into_iter().flatten() {
                                     if let Some(file) = span["file_name"].as_str() {
                                         self.hits.push((
-                                            self.root.join(file),
+                                            root.join(file),
                                             span["line_start"]
                                                 .as_u64()
                                                 .unwrap_or(1)
@@ -127,6 +130,21 @@ impl Ide {
         }
     }
     fn draw(&mut self, ctx: &Context) {
+        if self.close_requested {
+            self.close_requested = false;
+            self.persist();
+            let dir = self
+                .recent_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(data_dir);
+            *self = Self::start(dir);
+        }
+        if self.root.is_none() {
+            chrome::theme(ctx, self.light);
+            self.start_screen(ctx);
+            return;
+        }
         self.switch_language();
         self.poll();
         self.git_tick(ctx);
@@ -313,7 +331,7 @@ impl Ide {
                 && self.cargo().is_some()
                 && self.metadata.is_null()
                 && self.task.is_none()
-                && self.root.join("Cargo.toml").is_file()
+                && self.root_path().join("Cargo.toml").is_file()
             {
                 self.exec("cargo metadata --no-deps --format-version 1");
             }
@@ -374,7 +392,7 @@ impl Ide {
                     ScrollArea::both().max_height(420.).show(ui, |ui| {
                         for (p, old, new) in &self.preview {
                             ui.heading(
-                                p.strip_prefix(&self.root)
+                                p.strip_prefix(self.root_path())
                                     .unwrap_or(p)
                                     .display()
                                     .to_string(),
@@ -447,11 +465,12 @@ impl Ide {
                 }
             });
         }
+        let in_root = self.docs[self.active].path.starts_with(self.root_path());
         let d = &mut self.docs[self.active];
         if d.readonly {
             ui.colored_label(
                 ORANGE,
-                if d.path.starts_with(&self.root) {
+                if in_root {
                     "Read only · binary or invalid UTF-8"
                 } else {
                     "Dependency source · read only"
@@ -488,7 +507,7 @@ mod tests {
     use super::*;
     fn setup() -> (tempfile::TempDir, Ide) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        let root = dir.path().canonicalize().unwrap();
         for (p,t) in [
 ("Cargo.toml","[workspace]\nmembers=['math','app']\nresolver='2'\n"),
 ("math/Cargo.toml","[package]\nname='math'\nversion='0.1.0'\nedition='2021'\n"),
@@ -498,15 +517,14 @@ mod tests {
 ]{
 let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::write(path,t).unwrap()
 }
-        let mut ide = Ide::new(root.into());
-        ide.state = root.join("session.json");
+        let mut ide = Ide::restore(root.clone(), root.clone(), root.join("session.json"));
         ide.open(root.join("app/src/lib.rs"), 0);
         (dir, ide)
     }
     #[test]
     fn rebrand_restores_drafts_without_overwriting_either_session() {
         let (dir, mut old) = setup();
-        let root = old.root.clone();
+        let root = old.root.clone().unwrap();
         let legacy = old.state.clone();
         let new = dir.path().join("ferris-forge").join("session.json");
         old.docs[old.active].text.push_str("// unsaved");
@@ -538,7 +556,8 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         ide.docs[ide.active].text.push_str("// draft");
         ide.persist();
         fs::write(&path, "// changed externally").unwrap();
-        let mut reopened = Ide::restore(ide.root.clone(), ide.root.clone(), ide.state.clone());
+        let root = ide.root.clone().unwrap();
+        let mut reopened = Ide::restore(root.clone(), root, ide.state.clone());
         assert!(reopened.docs[reopened.active].text.ends_with("// draft"));
         assert!(!reopened.save_all());
         assert_eq!(fs::read_to_string(path).unwrap(), "// changed externally");
@@ -608,6 +627,98 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         ide.navigate(true);
         assert!(ide.docs[ide.active].path.ends_with("Cargo.toml"));
     }
+    #[test]
+    fn start_screen_lists_recents_and_reopens_and_closes_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        fs::write(root.join("lib.rs"), "pub fn demo() {}\n").unwrap();
+        let canonical = root.canonicalize().unwrap();
+        fs::write(
+            dir.path().join("recent.json"),
+            serde_json::to_vec(&vec![canonical.clone()]).unwrap(),
+        )
+        .unwrap();
+        let mut ide = Ide::start(dir.path().to_path_buf());
+        assert!(ide.root.is_none());
+        let ctx = Context::default();
+        chrome::install_fonts(&ctx);
+        let frame = |ide: &mut Ide, events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 820.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| ide.draw(ctx),
+            )
+        };
+        let click = |ide: &mut Ide, pos| {
+            for pressed in [true, false] {
+                let _ = frame(
+                    ide,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let position = |output: &FullOutput, text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing label {text}"))
+        };
+        let _ = frame(&mut ide, vec![]);
+        let out = frame(&mut ide, vec![]);
+        for label in [
+            "Ferris Forge",
+            "Open folder…",
+            "Open file…",
+            "Ctrl+Shift+O",
+            "Ctrl+O",
+            "Recent projects",
+            "demo",
+        ] {
+            let _ = position(&out, label);
+        }
+        let folder = position(&out, "Open folder…");
+        let file = position(&out, "Open file…");
+        let folder_key = position(&out, "Ctrl+Shift+O");
+        let file_key = position(&out, "Ctrl+O");
+        assert!(
+            (folder_key.x - folder.x).abs() < 1.,
+            "{folder_key:?} {folder:?}"
+        );
+        assert!((file_key.x - file.x).abs() < 1., "{file_key:?} {file:?}");
+        click(&mut ide, position(&out, "demo"));
+        assert_eq!(ide.root.as_deref(), Some(canonical.as_path()));
+        assert!(ide.docs.iter().any(|d| d.path.ends_with("Cargo.toml")));
+        ide.close_project();
+        let _ = frame(&mut ide, vec![]);
+        assert!(ide.root.is_none());
+        let out = frame(&mut ide, vec![]);
+        let _ = position(&out, "demo");
+        assert_eq!(ide.recents, vec![canonical]);
+    }
+
     #[test]
     fn headless_ui_and_restricted_mode() {
         let (_dir, mut ide) = setup();
@@ -855,6 +966,242 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
 mod render_test;
 
 impl Ide {
+    fn start_screen(&mut self, ctx: &Context) {
+        use chrome::{display_path, heading, muted, text_at, tone};
+        use icons::{draw, Icon};
+
+        if self.root.is_some() {
+            return;
+        }
+        match self.settings.values.take(ctx, false) {
+            Some("Ctrl+Shift+O") => {
+                self.pick_folder();
+                return;
+            }
+            Some("Ctrl+O") => {
+                self.pick_file();
+                return;
+            }
+            _ => {}
+        }
+
+        let bg = if self.light {
+            chrome::rgb(0xf7f8fa)
+        } else {
+            chrome::rgb(0x1b1c1e)
+        };
+        let screen = ctx.screen_rect();
+        ctx.layer_painter(LayerId::background())
+            .rect_filled(screen, 0., bg);
+
+        if cfg!(windows) {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            TopBottomPanel::top("start-tools")
+                .exact_height(43.)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(bg))
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.add_space(10.);
+                        let logo = chrome::brand_texture(ui.ctx());
+                        ui.image((logo.id(), Vec2::splat(20.)));
+                        ui.label(RichText::new(APP_NAME).font(heading()).size(13.));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            chrome::window_buttons(ui, max);
+                        });
+                        let drag = ui.interact(
+                            ui.available_rect_before_wrap(),
+                            ui.id().with("start-drag"),
+                            Sense::click_and_drag(),
+                        );
+                        if drag.double_clicked() {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max))
+                        } else if drag.drag_started() {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
+                        }
+                    });
+                });
+        }
+
+        let recents = self.recents.clone();
+        let status = self.status.clone();
+        let folder_key = self.settings.values.key("Ctrl+Shift+O").to_owned();
+        let file_key = self.settings.values.key("Ctrl+O").to_owned();
+        let mut open: Option<PathBuf> = None;
+        let mut picked_folder = false;
+        let mut picked_file = false;
+        CentralPanel::default()
+            .frame(Frame::none().fill(bg))
+            .show(ctx, |ui| {
+                let list_height = if recents.is_empty() {
+                    24.
+                } else {
+                    46. * recents.len() as f32
+                };
+                let content_height = 263. + list_height;
+                let chrome = if cfg!(windows) { 43. } else { 0. };
+                let top_pad =
+                    ((screen.height() - chrome - content_height) * 0.5).max(20.);
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(top_pad);
+                        ui.vertical_centered(|ui| {
+                            let logo = chrome::brand_texture(ui.ctx());
+                            ui.image((logo.id(), Vec2::splat(58.)));
+                            ui.add_space(14.);
+                            ui.label(
+                                RichText::new(APP_NAME)
+                                    .font(heading())
+                                    .size(28.)
+                                    .color(ui.visuals().text_color()),
+                            );
+                            ui.add_space(5.);
+                            ui.label(
+                                RichText::new(
+                                    "A native Rust IDE. Open a project or continue where you left off.",
+                                )
+                                .size(13.5)
+                                .color(muted(ui)),
+                            );
+                            ui.add_space(24.);
+                            ui.allocate_ui_with_layout(
+                                vec2(284., 52.),
+                                Layout::left_to_right(Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.;
+                                    ui.allocate_ui_with_layout(
+                                        vec2(142., 0.),
+                                        Layout::top_down(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.;
+                                            let folder = Button::new(
+                                                RichText::new("Open folder…").color(Color32::WHITE),
+                                            )
+                                            .fill(chrome::rgb(0x316ac5))
+                                            .min_size(vec2(142., 34.));
+                                            if ui
+                                                .add(folder)
+                                                .on_hover_text("Open a folder or Cargo workspace")
+                                                .clicked()
+                                            {
+                                                picked_folder = true;
+                                            }
+                                            ui.label(
+                                                RichText::new(&folder_key)
+                                                    .size(11.)
+                                                    .color(muted(ui)),
+                                            );
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        vec2(132., 0.),
+                                        Layout::top_down(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.;
+                                            let file = Button::new("Open file…")
+                                                .min_size(vec2(132., 34.));
+                                            if ui.add(file).clicked() {
+                                                picked_file = true;
+                                            }
+                                            ui.label(
+                                                RichText::new(&file_key).size(11.).color(muted(ui)),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                            if !status.is_empty() {
+                                ui.add_space(8.);
+                                ui.label(
+                                    RichText::new(status)
+                                        .size(12.5)
+                                        .color(tone(ui, 0xe2b378, 0x92591a)),
+                                );
+                            }
+                            ui.add_space(28.);
+                            let col_width = (ui.available_width() - 48.).clamp(260., 600.);
+                            ui.allocate_ui_with_layout(
+                                vec2(col_width, 0.),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("Recent projects")
+                                            .font(heading())
+                                            .size(13.)
+                                            .color(muted(ui)),
+                                    );
+                                    ui.add_space(6.);
+                                    if recents.is_empty() {
+                                        ui.add_space(2.);
+                                        ui.label(
+                                            RichText::new("Folders you open will appear here.")
+                                                .size(12.5)
+                                                .color(muted(ui)),
+                                        );
+                                    }
+                                    for path in &recents {
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            vec2(col_width, 46.),
+                                            Sense::click(),
+                                        );
+                                        let row = rect.shrink2(vec2(8., 2.));
+                                        if response.hovered() || response.has_focus() {
+                                            ui.painter().rect_filled(row, 6., chrome::hover(ui));
+                                        }
+                                        let badge = row.left_center() + vec2(20., 0.);
+                                        ui.painter().rect_filled(
+                                            Rect::from_center_size(badge, Vec2::splat(28.)),
+                                            5.,
+                                            tone(ui, 0x2a2d33, 0xeef1f5),
+                                        );
+                                        draw(ui.painter(), badge, Icon::Folder, chrome::ink(ui));
+                                        let name = path
+                                            .file_name()
+                                            .map(|s| s.to_string_lossy().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or_else(|| display_path(path));
+                                        text_at(
+                                            ui,
+                                            row.left_center() + vec2(46., -8.),
+                                            &name,
+                                            FontId::proportional(14.),
+                                            ui.visuals().text_color(),
+                                            row.width() - 60.,
+                                        );
+                                        text_at(
+                                            ui,
+                                            row.left_center() + vec2(46., 9.),
+                                            &display_path(path),
+                                            FontId::proportional(11.5),
+                                            muted(ui),
+                                            row.width() - 60.,
+                                        );
+                                        if response
+                                            .on_hover_text(format!(
+                                                "Open {}",
+                                                display_path(path)
+                                            ))
+                                            .clicked()
+                                        {
+                                            open = Some(path.clone());
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(32.);
+                    });
+            });
+        if picked_folder {
+            self.pick_folder();
+        } else if picked_file {
+            self.pick_file();
+        } else if let Some(path) = open {
+            self.open_recent(path);
+        }
+    }
+
     fn bottom_panel(&mut self, ctx: &Context) {
         use chrome::{heading, muted, strip, tool};
         use icons::Icon;
@@ -996,7 +1343,7 @@ impl Ide {
                                 for (p, line, col, label) in &self.hits {
                                     ui.horizontal(|ui| {
                                         let path =
-                                            p.strip_prefix(&self.root).unwrap_or(p).display();
+                                            p.strip_prefix(self.root_path()).unwrap_or(p).display();
                                         if ui
                                             .link(format!("{}:{}:{}", path, line + 1, col + 1))
                                             .clicked()
@@ -1053,7 +1400,7 @@ impl Ide {
                     .size(16.),
             );
         });
-        let path = chrome::display_path(&self.root);
+        let path = chrome::display_path(self.root_path());
         let label = RichText::new(&path).monospace().color(chrome::muted(ui));
         ui.add(Label::new(label).truncate()).on_hover_text(path);
         ui.label("Language servers, builds and scripts can run code with your permissions.");
@@ -1073,7 +1420,7 @@ impl Ide {
                     let shell = was_visible && self.terminal_view;
                     if self.project.after_trust.is_none()
                         && self.cargo().is_some()
-                        && self.root.join("Cargo.toml").is_file()
+                        && self.root_path().join("Cargo.toml").is_file()
                     {
                         self.exec("cargo metadata --no-deps --format-version 1");
                     }

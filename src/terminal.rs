@@ -315,7 +315,10 @@ impl Ide {
             self.confirm = true;
             return;
         }
-        match Terminal::start(&self.root) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        match Terminal::start(&root) {
             Ok(t) => self.terminal = Some(t),
             Err(e) => self.status = format!("Shell failed: {e}"),
         }
