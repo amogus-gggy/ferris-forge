@@ -351,13 +351,12 @@ fn actions_and_grants_follow_module_bytes() {
 #[test]
 fn action_preview_is_reviewed_and_stale_edits_are_discarded() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.txt");
+    // Match the canonical workspace and document paths used by Ide::ensure.
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("a.txt");
     fs::write(&path, "a").unwrap();
-    let mut ide = Ide::restore(
-        dir.path().into(),
-        path.clone(),
-        dir.path().join("session.json"),
-    );
+    let mut ide = Ide::restore(root.clone(), path.clone(), root.join("session.json"));
+    assert_eq!(ide.docs.len(), 1, "{}", ide.status);
     let send = |ide: &mut Ide, text: &str, action| {
         let (tx, rx) = mpsc::channel();
         ide.plugins.action = Some(rx);
@@ -373,6 +372,7 @@ fn action_preview_is_reviewed_and_stale_edits_are_discarded() {
     send(&mut ide, "stale", forge_plugin::Action::Replace("c".into()));
     assert!(ide.preview.is_empty());
     send(&mut ide, "a", forge_plugin::Action::Replace("🦀b".into()));
+    assert_eq!(ide.preview.len(), 1);
     assert_eq!(ide.docs[0].text, "a");
     ide.apply(false);
     assert_eq!(ide.docs[0].text, "🦀b");
