@@ -92,6 +92,7 @@ struct Ide {
     git: git::Git,
     settings: settings::Settings,
     docs: Vec<Doc>,
+    detached: Vec<Value>,
     active: usize,
     history: Vec<(PathBuf, usize)>,
     forward: Vec<(PathBuf, usize)>,
@@ -204,6 +205,7 @@ impl Ide {
             recent_path,
             recents,
             docs: vec![],
+            detached: vec![],
             active: 0,
             history: vec![],
             trusted: false,
@@ -272,19 +274,21 @@ impl Ide {
         let recents = load_recents(&recent_path);
         let mut app = Self::base(Some(root), state, recent_path, recents, &saved);
         for tab in saved["tabs"].as_array().into_iter().flatten() {
-            if let Some(p) = tab["path"].as_str() {
-                if let Some(i) = app.ensure(Path::new(p)) {
-                    if let Some(draft) = tab["draft"].as_str() {
-                        let d = &mut app.docs[i];
-                        if !d.readonly {
-                            d.text = draft.into();
-                            d.conflict =
-                                tab["conflict"] == true || tab["base"].as_str() != Some(&d.base);
-                            app.status = "Recovered unsaved work".into()
-                        }
-                    }
-                }
-            }
+            let Some(path) = tab["path"].as_str() else {
+                continue;
+            };
+            let index = app.ensure(Path::new(path));
+            let Some(draft) = tab["draft"].as_str() else {
+                continue;
+            };
+            let Some(i) = index.filter(|&i| !app.docs[i].readonly && !app.docs[i].dirty()) else {
+                app.detached.push(tab.clone());
+                continue;
+            };
+            let d = &mut app.docs[i];
+            d.text = draft.into();
+            d.conflict = tab["conflict"] == true || tab["base"].as_str() != Some(&d.base);
+            app.status = "Recovered unsaved work".into()
         }
         app.active = saved["active"].as_u64().unwrap_or(0) as usize;
         if app.active >= app.docs.len() {
@@ -326,7 +330,9 @@ impl Ide {
         atomic(&self.recent_path, &data)
     }
     fn open_project(&mut self, p: PathBuf) {
-        self.persist();
+        if !self.checkpoint() {
+            return;
+        }
         let dir = self
             .recent_path
             .parent()
@@ -369,18 +375,35 @@ impl Ide {
                     "conflict":d.conflict
                 })
             })
+            .chain(self.detached.iter().cloned())
             .collect::<Vec<_>>();
         json!({"command":self.run_choice,"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
     }
     fn persist(&mut self) {
+        self.checkpoint();
+    }
+    fn checkpoint(&mut self) -> bool {
         if self.root.is_none() {
-            return;
+            return true;
         }
         if let Err(e) = fs::create_dir_all(self.state.parent().unwrap())
             .and_then(|_| atomic(&self.state, self.snapshot().to_string().as_bytes()))
         {
-            self.status = format!("Recovery write failed: {e}")
+            self.status = format!("Recovery write failed: {e}");
+            return false;
         }
+        true
+    }
+    fn save_detached(&mut self, index: usize, path: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let text = self.detached[index]["draft"].as_str().unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path)?;
+        self.detached.remove(index);
+        self.persist();
+        Ok(())
     }
     fn ensure(&mut self, p: &Path) -> Option<usize> {
         let p = p.canonicalize().ok()?;

@@ -8,7 +8,10 @@ impl Drop for Ide {
 }
 impl eframe::App for Ide {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.draw(ctx)
+        self.draw(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.checkpoint() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
     }
 }
 impl Ide {
@@ -130,9 +133,7 @@ impl Ide {
         }
     }
     fn draw(&mut self, ctx: &Context) {
-        if self.close_requested {
-            self.close_requested = false;
-            self.persist();
+        if std::mem::take(&mut self.close_requested) && self.checkpoint() {
             let dir = self
                 .recent_path
                 .parent()
@@ -306,6 +307,23 @@ impl Ide {
             }
         }
         self.chrome(ctx);
+        if !self.detached.is_empty() {
+            TopBottomPanel::top("detached-drafts").show(ctx, |ui| {
+                let tab = &self.detached[0];
+                let path = chrome::display_path(Path::new(tab["path"].as_str().unwrap()));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Save draft as new file…").clicked() {
+                        let dialog = rfd::FileDialog::new().set_directory(self.root_path());
+                        if let Some(dest) = dialog.save_file() {
+                            if let Err(e) = self.save_detached(0, &dest) {
+                                self.status = format!("Cannot save draft: {e}");
+                            }
+                        }
+                    }
+                    ui.label(format!("Original unavailable: {path}"));
+                });
+            });
+        }
         if self.bottom {
             self.bottom_panel(ctx)
         }
@@ -568,6 +586,38 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert!(reopened.docs[reopened.active].text.ends_with("// draft"));
         assert!(!reopened.save_all());
         assert_eq!(fs::read_to_string(path).unwrap(), "// changed externally");
+    }
+    #[test]
+    fn detached_draft_survives_restarts_and_cannot_overwrite_a_file() {
+        let (_dir, mut ide) = setup();
+        let root = ide.root.clone().unwrap();
+        let state = ide.state.clone();
+        let path = ide.docs[ide.active].path.clone();
+        ide.docs[ide.active].text = "draft".into();
+        drop(ide);
+        fs::remove_file(&path).unwrap();
+        let reopen = || Ide::restore(root.clone(), root.clone(), state.clone());
+        assert_eq!(reopen().detached[0]["draft"], "draft");
+        fs::write(&path, [0xff]).unwrap();
+        let mut ide = reopen();
+        assert!(ide.save_detached(0, &path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), [0xff]);
+        let copy = root.join("copy.rs");
+        ide.save_detached(0, &copy).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "draft");
+        drop(ide);
+        assert!(reopen().detached.is_empty());
+    }
+    #[test]
+    fn failed_checkpoint_keeps_the_project_open() {
+        let (_dir, mut ide) = setup();
+        let root = ide.root.clone().unwrap();
+        ide.state = root.join("Cargo.toml/session.json");
+        ide.docs[ide.active].text.push_str("// unsaved");
+        ide.open_project(root.join("math"));
+        assert_eq!(ide.root.as_ref(), Some(&root));
+        assert!(ide.docs[ide.active].dirty());
+        assert!(ide.status.starts_with("Recovery write failed"));
     }
     #[test]
     fn title_menu_and_tabs_respond_to_pointer_input() {
