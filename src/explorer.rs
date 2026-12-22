@@ -474,7 +474,7 @@ impl Ide {
                 }
                 if ui.button("Clear").clicked() {
                     self.search.clear();
-                    self.hits.clear()
+                    self.search_results.clear()
                 }
             });
             ui.horizontal_wrapped(|ui| {

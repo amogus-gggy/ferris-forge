@@ -281,12 +281,12 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 }
 impl Ide {
     pub fn toggle_terminal(&mut self) {
-        if self.bottom && self.terminal_view {
+        if self.bottom && self.panel == PanelTab::Terminal {
             self.bottom = false;
             return;
         }
         self.bottom = true;
-        self.terminal_view = true;
+        self.panel = PanelTab::Terminal;
         self.focus_edit = false;
         if let Some(t) = &mut self.terminal {
             t.focus = true
@@ -305,7 +305,7 @@ impl Ide {
         terminal.focus = true;
         self.terminal = Some(terminal);
         self.bottom = true;
-        self.terminal_view = true;
+        self.panel = PanelTab::Terminal;
         self.focus_edit = false;
         Ok(())
     }

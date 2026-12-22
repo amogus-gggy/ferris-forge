@@ -590,7 +590,7 @@ impl Ide {
                         label.chars().take(200).collect(),
                     ));
                 }
-                self.terminal_view = false;
+                self.panel = PanelTab::Locations;
                 self.bottom = true;
                 format!("{} locations", self.hits.len())
             }

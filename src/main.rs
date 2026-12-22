@@ -79,6 +79,14 @@ fn load_recents(path: &Path) -> Vec<PathBuf> {
 }
 type Change = (PathBuf, String, String);
 type Location = (PathBuf, usize, usize, String);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PanelTab {
+    Output,
+    Search,
+    Locations,
+    Docs,
+    Terminal,
+}
 struct Ide {
     plugins: plugins::Plugins,
     analyzer: String,
@@ -125,7 +133,10 @@ struct Ide {
     cargo_open: bool,
     rename_open: bool,
     bottom: bool,
-    terminal_view: bool,
+    panel: PanelTab,
+    build_links: Vec<Location>,
+    search_results: Vec<Location>,
+    documentation: String,
     terminal: Option<terminal::Terminal>,
     tree: bool,
     zoom: f32,
@@ -235,7 +246,10 @@ impl Ide {
             cargo_open: saved["cargo"].as_bool().unwrap_or(true),
             rename_open: false,
             bottom: false,
-            terminal_view: false,
+            panel: PanelTab::Output,
+            build_links: vec![],
+            search_results: vec![],
+            documentation: String::new(),
             terminal: None,
             tree: saved["tree"].as_bool().unwrap_or(true),
             zoom: saved["zoom"].as_f64().unwrap_or(14.) as f32,
@@ -516,10 +530,10 @@ impl Ide {
             self.status = "Open a project first".into();
             return;
         };
-        self.terminal_view = false;
+        self.panel = PanelTab::Output;
         self.bottom = true;
         self.log.clear();
-        self.hits.clear();
+        self.build_links.clear();
         self.plugins.last_task = plugin;
         self.last = args;
         match run::Task::start(&root, &self.last) {
@@ -746,10 +760,9 @@ impl Ide {
         } else if navigation::is_location(&method) {
             self.show_locations(&method, r)
         } else {
-            self.terminal_view = false;
+            self.panel = PanelTab::Docs;
             self.bottom = true;
-            self.hits.clear();
-            self.log = navigation::documentation(r);
+            self.documentation = navigation::documentation(r);
         }
     }
     fn preview_edit(&mut self, r: &Value) {

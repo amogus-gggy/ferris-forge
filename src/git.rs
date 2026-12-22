@@ -452,6 +452,8 @@ impl Ide {
                         self.branch = read_branch(self.root_path());
                         self.tick = Instant::now() - Duration::from_secs(3);
                         self.hits.clear();
+                        self.search_results.clear();
+                        self.build_links.clear();
                         self.preview.clear();
                         self.metadata = Value::Null;
                     }

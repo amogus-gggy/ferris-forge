@@ -177,9 +177,8 @@ impl Ide {
                 self.go_to(hit.0, hit.1, hit.2)
             }
         } else {
-            self.terminal_view = false;
+            self.panel = PanelTab::Locations;
             self.bottom = true;
-            self.log.clear()
         }
     }
     fn local_navigation(&mut self, ctx: &Context) {

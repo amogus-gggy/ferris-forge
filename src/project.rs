@@ -526,6 +526,8 @@ impl Ide {
     }
     fn invalidate_paths(&mut self) {
         self.hits.clear();
+        self.search_results.clear();
+        self.build_links.clear();
         self.preview.clear();
         self.undo.clear();
         self.pending = None;

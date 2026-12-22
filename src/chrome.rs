@@ -829,7 +829,7 @@ impl Ide {
                         ui,
                         Icon::Terminal,
                         &self.settings.values.hint("Terminal", "Alt+F12"),
-                        self.bottom && self.terminal_view,
+                        self.bottom && self.panel == PanelTab::Terminal,
                     )
                     .clicked()
                     {
@@ -839,12 +839,12 @@ impl Ide {
                         ui,
                         Icon::Output,
                         "Output",
-                        self.bottom && !self.terminal_view,
+                        self.bottom && self.panel == PanelTab::Output,
                     )
                     .clicked()
                     {
-                        self.bottom = !self.bottom || self.terminal_view;
-                        self.terminal_view = false
+                        self.bottom = !self.bottom || self.panel != PanelTab::Output;
+                        self.panel = PanelTab::Output
                     }
                 });
             });

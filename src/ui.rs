@@ -83,7 +83,7 @@ impl Ide {
                                 self.log.push_str(msg);
                                 for span in v["message"]["spans"].as_array().into_iter().flatten() {
                                     if let Some(file) = span["file_name"].as_str() {
-                                        self.hits.push((
+                                        self.build_links.push((
                                             root.join(file),
                                             span["line_start"]
                                                 .as_u64()
@@ -105,7 +105,7 @@ impl Ide {
                         if let Ok(Some(code)) = task.child.try_wait() {
                             if !code.success()
                                 && self.last.get(1).is_some_and(|arg| arg == "metadata")
-                                && !self.terminal_view
+                                && self.panel == PanelTab::Output
                             {
                                 self.bottom = true;
                             }
@@ -164,7 +164,9 @@ impl Ide {
             self.settings.capture(ctx)
         }
         ctx.request_repaint_after(Duration::from_millis(
-            if (self.bottom && self.terminal_view) || self.task.is_some() || self.pending.is_some()
+            if (self.bottom && self.panel == PanelTab::Terminal)
+                || self.task.is_some()
+                || self.pending.is_some()
             {
                 60
             } else {
@@ -173,7 +175,7 @@ impl Ide {
         ));
         chrome::theme(ctx, self.light);
         let shell_focused = self.bottom
-            && self.terminal_view
+            && self.panel == PanelTab::Terminal
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
         let pressed = if !modal && !self.confirm && !self.project.busy() {
             self.settings.values.take(ctx, shell_focused)
@@ -861,6 +863,21 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert_eq!(ide.docs[ide.active].cursor, 28);
     }
     #[test]
+    fn project_search_preserves_build_output_and_locations() {
+        let (_dir, mut ide) = setup();
+        let hit = (ide.docs[ide.active].path.clone(), 1, 0, "error".into());
+        ide.build_links.push(hit.clone());
+        ide.hits.push(hit.clone());
+        ide.log = "build failed".into();
+        ide.search = "triple".into();
+        ide.find(true, false);
+        assert!(ide.panel == PanelTab::Search);
+        assert_eq!(ide.search_results.len(), 2);
+        assert_eq!(ide.log, "build failed");
+        assert_eq!(ide.build_links, [hit.clone()]);
+        assert_eq!(ide.hits, [hit]);
+    }
+    #[test]
     fn find_marks_unicode_and_navigates_each_match() {
         let (_dir, mut ide) = setup();
         let d = &mut ide.docs[ide.active];
@@ -889,7 +906,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert_eq!(ide.docs[ide.active].jump, Some(12));
         ide.find(true, false);
         assert_eq!(
-            ide.hits
+            ide.search_results
                 .iter()
                 .filter(|h| h.0 == ide.docs[ide.active].path)
                 .map(|h| h.2)
@@ -1276,8 +1293,14 @@ impl Ide {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 strip(ui, 36., |ui| {
-                    for (terminal, title) in [(false, "Output"), (true, "Terminal")] {
-                        let active = self.terminal_view == terminal;
+                    for (tab, title) in [
+                        (PanelTab::Output, "Output"),
+                        (PanelTab::Search, "Search"),
+                        (PanelTab::Locations, "Locations"),
+                        (PanelTab::Docs, "Docs"),
+                        (PanelTab::Terminal, "Terminal"),
+                    ] {
+                        let active = self.panel == tab;
                         let text = RichText::new(title).font(heading()).color(if active {
                             ui.visuals().text_color()
                         } else {
@@ -1295,23 +1318,28 @@ impl Ide {
                                 Stroke::new(2.0_f32, ui.visuals().hyperlink_color),
                             );
                         } else if r.clicked() {
-                            if terminal {
+                            if tab == PanelTab::Terminal {
                                 self.toggle_terminal()
                             } else {
-                                self.terminal_view = false
+                                self.panel = tab
                             }
                         }
                     }
                     ui.add_space(8.);
                     let width = (ui.available_width() - 110.).max(1.);
-                    let text = if self.terminal_view {
+                    let text = if self.panel == PanelTab::Terminal {
                         if cfg!(windows) {
                             "cmd.exe".to_string()
                         } else {
                             std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
                         }
                     } else {
-                        self.last.join(" ")
+                        match self.panel {
+                            PanelTab::Output => self.last.join(" "),
+                            PanelTab::Search => format!("{} matches", self.search_results.len()),
+                            PanelTab::Locations => format!("{} locations", self.hits.len()),
+                            _ => String::new(),
+                        }
                     };
                     ui.add_sized(
                         [width, 22.],
@@ -1322,9 +1350,9 @@ impl Ide {
                         if tool(ui, Icon::Hide, "Hide panel", false).clicked() {
                             self.bottom = false
                         }
-                        if self.terminal_view {
+                        if self.panel == PanelTab::Terminal {
                             self.shell_tools(ui)
-                        } else {
+                        } else if self.panel == PanelTab::Output {
                             if tool(ui, Icon::Copy, "Copy output", false).clicked() {
                                 ui.output_mut(|o| o.copied_text = self.log.clone())
                             }
@@ -1357,11 +1385,12 @@ impl Ide {
                 Frame::none()
                     .inner_margin(Margin::symmetric(12., 8.))
                     .show(ui, |ui| {
-                        if self.terminal_view {
+                        if self.panel == PanelTab::Terminal {
                             self.shell_panel(ui);
                             return;
                         }
-                        if let Some(t) = &mut self.task {
+                        let output = self.panel == PanelTab::Output;
+                        if let Some(t) = self.task.as_mut().filter(|_| output) {
                             if t.child.stdin.is_some() {
                                 ui.horizontal(|ui| {
                                     let input = ui.add(
@@ -1384,20 +1413,27 @@ impl Ide {
                                 });
                             }
                         }
-                        ScrollArea::both()
-                            .stick_to_bottom(self.task.is_some())
+                        let (links, text, empty): (&[Location], &str, &str) = match self.panel {
+                            PanelTab::Output => (
+                                &self.build_links,
+                                self.log.as_str(),
+                                "Build the project to see compiler output.",
+                            ),
+                            PanelTab::Search => (&self.search_results, "", "No search results."),
+                            PanelTab::Locations => (&self.hits, "", "No locations."),
+                            PanelTab::Docs => (&[], &self.documentation, "No docs."),
+                            PanelTab::Terminal => return,
+                        };
+                        let running = output && self.task.is_some();
+                        let go = ScrollArea::both()
+                            .id_salt(self.panel)
+                            .stick_to_bottom(running)
                             .show(ui, |ui| {
-                                if self.hits.is_empty()
-                                    && self.log.is_empty()
-                                    && self.task.is_none()
-                                {
-                                    ui.label(
-                                        RichText::new("Build the project to see compiler output.")
-                                            .color(muted(ui)),
-                                    );
+                                if links.is_empty() && text.is_empty() && !running {
+                                    ui.label(RichText::new(empty).color(muted(ui)));
                                 }
                                 let mut go = None;
-                                for (p, line, col, label) in &self.hits {
+                                for (p, line, col, label) in links {
                                     ui.horizontal(|ui| {
                                         let path =
                                             p.strip_prefix(self.root_path()).unwrap_or(p).display();
@@ -1410,11 +1446,13 @@ impl Ide {
                                         ui.monospace(label);
                                     });
                                 }
-                                if let Some((p, line, col)) = go {
-                                    self.go_to(p, line, col)
-                                }
-                                ui.monospace(&self.log);
-                            });
+                                ui.monospace(text);
+                                go
+                            })
+                            .inner;
+                        if let Some((p, line, col)) = go {
+                            self.go_to(p, line, col)
+                        }
                     });
             });
     }
@@ -1474,7 +1512,7 @@ impl Ide {
                     self.trusted = true;
                     self.analyze();
                     let was_visible = self.bottom;
-                    let shell = was_visible && self.terminal_view;
+                    let shell = was_visible && self.panel == PanelTab::Terminal;
                     if self.project.after_trust.is_none()
                         && self.cargo().is_some()
                         && self.root_path().join("Cargo.toml").is_file()

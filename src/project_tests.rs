@@ -60,7 +60,7 @@ fn copy_cut_find_and_trust() {
     execute(&mut ide, &src, Find, "").unwrap();
     ide.search = "sample".into();
     ide.find(true, false);
-    assert_eq!(ide.hits.len(), 1);
+    assert_eq!(ide.search_results.len(), 1);
     execute(&mut ide, &src.join("sample.rs"), Copy, "").unwrap();
     execute(&mut ide, &root, Paste, "").unwrap();
     assert!(execute(&mut ide, &root, Paste, "").is_err());

@@ -154,7 +154,7 @@ impl Ide {
 
     pub fn find(&mut self, project: bool, replace: bool) {
         self.matches.hidden = false;
-        self.hits.clear();
+        self.search_results.clear();
         self.preview.clear();
         if self.search.is_empty() {
             return;
@@ -188,8 +188,7 @@ impl Ide {
                 .unwrap_or_default()
         };
         if !replace {
-            self.log.clear();
-            self.terminal_view = false;
+            self.panel = PanelTab::Search;
             self.bottom = true;
         }
         'files: for p in paths {
@@ -230,8 +229,8 @@ impl Ide {
                         .take_while(|c| *c != '\n')
                         .take(160)
                         .collect();
-                    self.hits.push((p.clone(), line, column, label));
-                    if self.hits.len() >= 1000 {
+                    self.search_results.push((p.clone(), line, column, label));
+                    if self.search_results.len() >= 1000 {
                         break 'files;
                     }
                 }
@@ -242,7 +241,7 @@ impl Ide {
         }
         self.status = format!(
             "{} matches · {} files to change",
-            self.hits.len(),
+            self.search_results.len(),
             self.preview.len()
         );
     }
