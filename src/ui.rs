@@ -8,33 +8,52 @@ impl Drop for Ide {
 }
 impl eframe::App for Ide {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.draw(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && !self.checkpoint() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.close_request(ctx);
         }
+        self.draw(ctx);
     }
 }
 impl Ide {
+    fn refresh_docs(&mut self, root: &Path, changed: Option<&[PathBuf]>) {
+        for i in 0..self.docs.len() {
+            let path = self.docs[i].path.clone();
+            if changed.is_some_and(|paths| !paths.contains(&path)) {
+                continue;
+            }
+            if let Ok(mut fresh) = Doc::load(&path) {
+                fresh.readonly |= !path.starts_with(root);
+                let d = &mut self.docs[i];
+                if d.raw != fresh.raw {
+                    if d.dirty() || !self.settings.values.auto_reload {
+                        d.conflict = true
+                    } else {
+                        let cursor = d.cursor;
+                        *d = fresh;
+                        d.jump = Some(cursor)
+                    }
+                }
+            }
+        }
+    }
     pub(crate) fn poll(&mut self) {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        if !events.is_empty() {
+            if let Some(w) = self.watcher.as_mut() {
+                w.sync(&root);
+            }
+            self.refresh_project();
+            self.refresh_docs(&root, Some(&events));
+        }
         if self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
             self.branch = self.plugins.git().and_then(|_| read_branch(&root));
-            for d in &mut self.docs {
-                if let Ok(mut fresh) = Doc::load(&d.path) {
-                    fresh.readonly |= !d.path.starts_with(&root);
-                    if d.raw != fresh.raw {
-                        if d.dirty() || !self.settings.values.auto_reload {
-                            d.conflict = true
-                        } else {
-                            let cursor = d.cursor;
-                            *d = fresh;
-                            d.jump = Some(cursor)
-                        }
-                    }
-                }
+            // Fall back to polling only when no platform watcher is available.
+            if self.watcher.is_none() {
+                self.refresh_docs(&root, None);
             }
             self.persist();
         }
@@ -174,6 +193,15 @@ impl Ide {
             },
         ));
         chrome::theme(ctx, self.light);
+        if let Some(prompt) = &self.close_prompt {
+            let target = prompt.target;
+            if self.dirty_paths().is_empty() {
+                self.finish_close(ctx, target);
+            } else {
+                self.close_dialog(ctx);
+            }
+            return;
+        }
         let shell_focused = self.bottom
             && self.panel == PanelTab::Terminal
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
@@ -1455,6 +1483,90 @@ impl Ide {
                         }
                     });
             });
+    }
+
+    fn close_dialog(&mut self, ctx: &Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.cancel_close(ctx);
+            return;
+        }
+        Area::new(Id::new("close-shade"))
+            .order(Order::Middle)
+            .fixed_pos(Pos2::ZERO)
+            .movable(false)
+            .show(ctx, |ui| {
+                let rect = ctx.screen_rect();
+                ui.allocate_rect(rect, Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0., Color32::from_black_alpha(108));
+            });
+        Window::new("Unsaved changes")
+            .collapsible(false)
+            .title_bar(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(Order::Foreground)
+            .frame(Frame::window(&ctx.style()).inner_margin(20.))
+            .show(ctx, |ui| self.close_content(ui));
+    }
+
+    fn close_content(&mut self, ui: &mut Ui) {
+        ui.set_width(430.);
+        ui.spacing_mut().item_spacing.y = 10.;
+        let project = self
+            .close_prompt
+            .as_ref()
+            .is_some_and(|p| p.target == CloseTarget::Project);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
+            let amber = chrome::tone(ui, 0xe2b378, 0x955f1b);
+            icons::draw(ui.painter(), r.center(), icons::Icon::File, amber);
+            let title = if project {
+                "Save changes before closing the project?"
+            } else {
+                "Save changes before closing?"
+            };
+            ui.label(RichText::new(title).font(chrome::heading()).size(16.));
+        });
+        ui.label("These files have unsaved changes:");
+        ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+            for path in self.dirty_paths() {
+                let text = path
+                    .strip_prefix(self.root_path())
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                ui.add(Label::new(RichText::new(text.clone()).monospace()).truncate())
+                    .on_hover_text(chrome::display_path(&path));
+            }
+        });
+        if let Some(error) = self.close_prompt.as_ref().and_then(|p| p.error.as_deref()) {
+            ui.colored_label(chrome::tone(ui, 0xe2b378, 0x955f1b), error);
+        }
+        ui.add_space(3.);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let primary = Button::new(RichText::new("Save & Close").color(Color32::WHITE))
+                    .fill(chrome::rgb(0x316ac5));
+                if ui.add(primary).clicked() {
+                    self.save_and_close(ui.ctx(), true);
+                }
+                if ui
+                    .button("Save")
+                    .on_hover_text("Save files and keep the editor open")
+                    .clicked()
+                {
+                    self.save_and_close(ui.ctx(), false);
+                }
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Keep unsaved buffers and cancel closing")
+                    .clicked()
+                {
+                    self.cancel_close(ui.ctx());
+                }
+            });
+        });
     }
 
     fn trust_dialog(&mut self, ctx: &Context) {

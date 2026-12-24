@@ -15,6 +15,7 @@ mod settings;
 mod terminal;
 mod ui;
 mod wasm;
+mod watch;
 use eframe::egui::*;
 use files::*;
 use serde_json::{json, Value};
@@ -87,12 +88,23 @@ enum PanelTab {
     Docs,
     Terminal,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseTarget {
+    Project,
+    Window,
+}
+struct ClosePrompt {
+    target: CloseTarget,
+    error: Option<String>,
+}
 struct Ide {
     plugins: plugins::Plugins,
     analyzer: String,
     idle_server: Option<(String, lsp::Server)>,
     root: Option<PathBuf>,
+    watcher: Option<watch::Watcher>,
     close_requested: bool,
+    close_prompt: Option<ClosePrompt>,
     recent_path: PathBuf,
     recents: Vec<PathBuf>,
     files: Vec<PathBuf>,
@@ -200,6 +212,9 @@ impl Ide {
             .as_deref()
             .map(|root| scan(root, &mut project.empty))
             .unwrap_or_default();
+        let watcher = root
+            .as_deref()
+            .and_then(|root| watch::Watcher::start(root).ok());
         Self {
             files,
             project,
@@ -212,7 +227,9 @@ impl Ide {
             run_choice: saved["command"].as_u64().unwrap_or(0).min(6) as usize,
             forward: vec![],
             root,
+            watcher,
             close_requested: false,
+            close_prompt: None,
             recent_path,
             recents,
             docs: vec![],
@@ -372,8 +389,63 @@ impl Ide {
             }
         }
     }
+    fn dirty_paths(&self) -> Vec<PathBuf> {
+        self.docs
+            .iter()
+            .filter(|d| d.dirty())
+            .map(|d| d.path.clone())
+            .collect()
+    }
     pub fn close_project(&mut self) {
-        self.close_requested = true;
+        if self.dirty_paths().is_empty() {
+            self.close_requested = true;
+        } else {
+            self.close_prompt = Some(ClosePrompt {
+                target: CloseTarget::Project,
+                error: None,
+            });
+        }
+    }
+    fn cancel_close(&mut self, ctx: &Context) {
+        self.close_prompt = None;
+        self.close_requested = false;
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+    }
+    fn finish_close(&mut self, ctx: &Context, target: CloseTarget) {
+        self.close_prompt = None;
+        match target {
+            CloseTarget::Project => self.close_requested = true,
+            CloseTarget::Window => ctx.send_viewport_cmd(ViewportCommand::Close),
+        }
+    }
+    fn save_and_close(&mut self, ctx: &Context, close: bool) {
+        let Some(prompt) = self.close_prompt.as_ref() else {
+            return;
+        };
+        let target = prompt.target;
+        if !self.save_all() {
+            let error = self.status.clone();
+            if let Some(prompt) = self.close_prompt.as_mut() {
+                prompt.error = Some(error);
+            }
+            return;
+        }
+        if close {
+            self.finish_close(ctx, target);
+        } else {
+            self.cancel_close(ctx);
+        }
+    }
+    fn close_request(&mut self, ctx: &Context) {
+        if self.close_prompt.is_none() && !self.dirty_paths().is_empty() {
+            self.close_prompt = Some(ClosePrompt {
+                target: CloseTarget::Window,
+                error: None,
+            });
+        }
+        if self.close_prompt.is_some() || !self.checkpoint() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
     }
     fn snapshot(&self) -> Value {
         let root = self.root_path();
