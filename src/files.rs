@@ -5,17 +5,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Directories skipped by the project tree, search and file watcher.
+pub fn ignored(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | ".venv" | "__pycache__" | "target" | "node_modules" | ".idea"
+    )
+}
 pub fn scan(root: &Path, empty: &mut Vec<PathBuf>) -> Vec<PathBuf> {
     fn visit(dir: &Path, out: &mut Vec<PathBuf>, empty: &mut Vec<PathBuf>) {
         let before = out.len() + empty.len();
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.is_symlink()
-                || matches!(
-                    e.file_name().to_str(),
-                    Some(".git" | ".venv" | "__pycache__" | "target" | "node_modules" | ".idea")
-                )
-            {
+            if p.is_symlink() || e.file_name().to_str().is_some_and(ignored) {
                 continue;
             }
             if p.is_dir() {
