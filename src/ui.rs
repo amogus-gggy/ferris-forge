@@ -1541,10 +1541,7 @@ impl Ide {
             }
         });
         if let Some(error) = self.close_prompt.as_ref().and_then(|p| p.error.as_deref()) {
-            ui.colored_label(
-                chrome::tone(ui, 0xe2b378, 0x955f1b),
-                error,
-            );
+            ui.colored_label(chrome::tone(ui, 0xe2b378, 0x955f1b), error);
         }
         ui.add_space(3.);
         ui.horizontal(|ui| {

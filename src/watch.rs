@@ -53,11 +53,7 @@ impl Watcher {
             if self.dirs.contains(&dir) {
                 continue;
             }
-            if self
-                .inner
-                .watch(&dir, RecursiveMode::NonRecursive)
-                .is_ok()
-            {
+            if self.inner.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
                 self.dirs.push(dir);
             }
         }
@@ -77,7 +73,12 @@ fn directories(dir: &Path, out: &mut Vec<PathBuf>) {
     out.push(dir.to_path_buf());
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_symlink() || entry.file_name().to_str().is_some_and(super::files::ignored) {
+        if path.is_symlink()
+            || entry
+                .file_name()
+                .to_str()
+                .is_some_and(super::files::ignored)
+        {
             continue;
         }
         if path.is_dir() {
