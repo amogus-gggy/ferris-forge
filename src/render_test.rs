@@ -41,6 +41,7 @@ fn render_workspace() {
         (1280, 820, "project-menu"),
         (1280, 820, "welcome"),
         (680, 500, "welcome-small"),
+        (800, 600, "welcome-remote"),
     ] {
         if variant == "search" {
             ide.side = 2;
@@ -99,7 +100,7 @@ fn render_workspace() {
             }
         }
         if variant == "project-menu" {
-            ide.open(root.join("src/chrome.rs"), 146);
+            ide.open(root.join("src/main.rs"), 35);
         }
         if variant == "empty" {
             ide.docs.clear();
@@ -108,6 +109,7 @@ fn render_workspace() {
         if variant.starts_with("welcome") {
             ide = Ide::start(dir.path().to_path_buf());
             ide.recents = vec![root.clone()];
+            ide.remote.open = variant == "welcome-remote";
         }
         ide.analyzer = ide.service_name().to_string();
         ide.light = variant == "light";
@@ -130,7 +132,7 @@ fn render_workspace() {
                     .iter()
                     .find_map(|s| match &s.shape {
                         Shape::Text(t)
-                            if t.galley.text() == "chrome.rs"
+                            if t.galley.text() == "main.rs"
                                 && t.pos.x < 225.
                                 && (90. ..height as f32 - 40.).contains(&t.pos.y) =>
                         {
@@ -138,7 +140,7 @@ fn render_workspace() {
                         }
                         _ => None,
                     })
-                    .expect("chrome.rs in project tree");
+                    .expect("main.rs in project tree");
                 input.events = vec![
                     Event::PointerMoved(pos),
                     Event::PointerButton {
@@ -149,7 +151,10 @@ fn render_workspace() {
                     },
                 ];
             }
-            output = ctx.run(input, |ctx| ide.draw(ctx));
+            output = ctx.run(input, |ctx| {
+                ide.draw(ctx);
+                ide.remote.show(ctx);
+            });
             for (id, data) in &output.textures_delta.set {
                 renderer.update_texture(&device, &queue, *id, data);
             }

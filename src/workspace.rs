@@ -64,6 +64,7 @@ impl Ide {
             .map(|root| scan(root, &mut project.empty))
             .unwrap_or_default();
         Self {
+            remote: remote::Launcher::default(),
             files,
             project,
             git: Default::default(),
@@ -214,6 +215,7 @@ impl Ide {
         } else {
             std::mem::take(&mut self.plugins)
         };
+        next.remote = std::mem::take(&mut self.remote);
         *self = next;
     }
     pub(super) fn open_recent(&mut self, p: PathBuf) {
@@ -269,6 +271,7 @@ impl Ide {
                 .unwrap_or_else(data_dir);
             let mut start = Self::start(dir);
             start.plugins = self.plugins.fresh_workspace();
+            start.remote = std::mem::take(&mut self.remote);
             *self = start;
         }
     }

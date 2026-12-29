@@ -8,7 +8,8 @@ impl Drop for Ide {
 }
 impl eframe::App for Ide {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.draw(ctx)
+        self.draw(ctx);
+        self.remote.show(ctx);
     }
 }
 impl Ide {
@@ -163,7 +164,7 @@ impl Ide {
         let shell_focused = self.bottom
             && self.terminal_view
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let pressed = if !modal && !self.confirm && !self.project.busy() {
+        let pressed = if !modal && !self.remote.open && !self.confirm && !self.project.busy() {
             self.settings.values.take(ctx, shell_focused)
         } else {
             None
@@ -694,6 +695,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
             "Ctrl+Shift+O",
             "Ctrl+O",
             "Recent projects",
+            "Remote development…",
             "demo",
         ] {
             let _ = position(&out, label);
@@ -972,7 +974,10 @@ impl Ide {
         if self.root.is_some() {
             return;
         }
-        match self.settings.values.take(ctx, false) {
+        match (!self.remote.open)
+            .then(|| self.settings.values.take(ctx, false))
+            .flatten()
+        {
             Some("Ctrl+Shift+O") => {
                 self.pick_folder();
                 return;
@@ -1037,7 +1042,7 @@ impl Ide {
                 } else {
                     46. * recents.len() as f32
                 };
-                let content_height = 263. + list_height;
+                let content_height = 293. + list_height;
                 let chrome = if cfg!(windows) { 43. } else { 0. };
                 let top_pad =
                     ((screen.height() - chrome - content_height) * 0.5).max(20.);
@@ -1110,6 +1115,9 @@ impl Ide {
                                     );
                                 },
                             );
+                            if ui.button("Remote development…").clicked() {
+                                self.remote.open = true;
+                            }
                             if !status.is_empty() {
                                 ui.add_space(8.);
                                 ui.label(

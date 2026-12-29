@@ -40,6 +40,22 @@ cargo run --locked -- .
 
 To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. Launching with no path argument opens the start screen, with recent projects and options to open a folder or file, and **Close project** from the project menu returns to it. For a release editor add `--release` to the desktop build, installer and run commands. Keep `cargo build-plugins` unchanged. The guests always use the optimized `plugin` profile. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
+## Remote development
+
+Choose **Remote development…** on the start screen or in the file menu. The Linux editor runs in a separate window on the target. Files, recovery data, plugins, project trust, Git, the terminal and language servers all stay on that machine. Keep the connection open and save before disconnecting.
+
+Build the Linux editor on the target using the build instructions above. Enter its absolute executable path in the dialog or link it to the default location from the repository root.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/target/debug/ferris-forge" "$HOME/.local/bin/ferris-forge"
+```
+
+- **WSL** requires Windows with WSLg. Choose a distribution or leave it blank for the default. Enter a Linux project directory such as `/home/alex/demo` and click **Open in new window**.
+- **SSH** uses OpenSSH with X11 forwarding. On Windows the selected WSL distribution provides the SSH client, config, keys and display. On Linux the client uses the current desktop session. Use a trusted host with X11 forwarding enabled, xauth and a working graphics driver. Verify the host key independently and set up key authentication in that client before connecting. Enter `user@host` or a config alias. Configure custom ports in `~/.ssh/config`. The launcher uses batch mode and strict host key checking.
+
+SSH is experimental. Graphics support and latency depend on the X11 connection. A server with only shell access cannot display the editor. The launcher does not copy projects or install software on the server.
+
 ## Plugins
 
 The installer copies four portable WebAssembly modules into the `plugins` directory beside the executable. The quick start enables Rust and Git on first install, including their tool permissions. It preserves existing decisions. Native DLL, SO and dylib plugins are ignored. Rebuild third-party plugins against [SDK v2](plugin-sdk/src/lib.rs).

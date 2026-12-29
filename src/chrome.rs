@@ -284,6 +284,9 @@ impl Ide {
         }
     }
     fn file_menu(&mut self, ui: &mut Ui) {
+        if action(ui, "Remote development…", "") {
+            self.remote.open = true;
+        }
         if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {
             self.pick_folder()
         }

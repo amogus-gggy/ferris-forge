@@ -9,6 +9,7 @@ mod lsp;
 mod navigation;
 mod plugins;
 mod project;
+mod remote;
 mod run;
 mod search;
 mod settings;
@@ -71,6 +72,7 @@ fn command(tool: &str, root: &Path) -> Command {
 type Change = (PathBuf, String, String);
 type Location = (PathBuf, usize, usize, String);
 struct Ide {
+    remote: remote::Launcher,
     plugins: plugins::Plugins,
     analyzer: String,
     idle_server: Option<(String, lsp::Server)>,
