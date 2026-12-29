@@ -130,18 +130,7 @@ impl Ide {
         }
     }
     fn draw(&mut self, ctx: &Context) {
-        if self.close_requested {
-            self.close_requested = false;
-            self.persist();
-            let dir = self
-                .recent_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(data_dir);
-            let mut start = Self::start(dir);
-            start.plugins = self.plugins.fresh_workspace();
-            *self = start;
-        }
+        self.apply_pending_close();
         self.plugins.poll_loads(ctx);
         if self.root.is_none() {
             chrome::theme(ctx, self.light);
