@@ -8,6 +8,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("Open folder", "Ctrl+Shift+O"),
     ("Save all", "Ctrl+S"),
     ("Close tab", "Ctrl+W"),
+    ("Reopen closed tab", "Ctrl+Shift+T"),
     ("Next tab", "Ctrl+Tab"),
     ("Previous tab", "Ctrl+Shift+Tab"),
     ("Find and replace", "Ctrl+F"),

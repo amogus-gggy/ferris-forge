@@ -94,6 +94,7 @@ struct Ide {
     docs: Vec<Doc>,
     active: usize,
     history: Vec<(PathBuf, usize)>,
+    closed_tabs: Vec<(PathBuf, usize)>,
     forward: Vec<(PathBuf, usize)>,
     branch: Option<String>,
     run_choice: usize,
@@ -206,6 +207,7 @@ impl Ide {
             docs: vec![],
             active: 0,
             history: vec![],
+            closed_tabs: vec![],
             trusted: false,
             confirm: false,
             server: None,
@@ -394,6 +396,7 @@ impl Ide {
         }
         match Doc::load(&p) {
             Ok(d) => {
+                self.closed_tabs.retain(|(path, _)| *path != p);
                 self.docs.push(d);
                 Some(self.docs.len() - 1)
             }

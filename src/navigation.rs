@@ -104,6 +104,7 @@ impl Ide {
         }
         let mut doc = Doc::load(&path).ok()?;
         doc.readonly = true;
+        self.closed_tabs.retain(|(p, _)| *p != path);
         self.docs.push(doc);
         Some(self.docs.len() - 1)
     }

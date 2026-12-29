@@ -86,6 +86,7 @@ Open **Settings → Keymap** to search by command or combination. Select a short
 | Alt+9 / Ctrl+K / Ctrl+Shift+K | Git / commit message / review push |
 | Ctrl+O / Ctrl+Shift+O | Open a file / folder |
 | Ctrl+S | Save all buffers |
+| Ctrl+W / Ctrl+Shift+T | Close tab / reopen the last closed tab at its cursor position |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+F / F3 / Shift+F3 | Find and replace / next match / previous match |
 | Ctrl+Shift+N / Ctrl+Alt+N | Find a file / workspace symbol |

@@ -220,6 +220,9 @@ impl Ide {
         if hot("Ctrl+W") && !self.docs.is_empty() {
             self.close_tab(self.active)
         }
+        if hot("Ctrl+Shift+T") {
+            self.reopen_tab()
+        }
         if hot("Ctrl+Alt+Left") {
             self.navigate(false)
         }

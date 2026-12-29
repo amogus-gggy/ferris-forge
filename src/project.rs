@@ -495,7 +495,12 @@ impl Ide {
                     doc.jump = Some(doc.cursor);
                 }
             }
-            for (p, _) in self.history.iter_mut().chain(&mut self.forward) {
+            for (p, _) in self
+                .history
+                .iter_mut()
+                .chain(&mut self.forward)
+                .chain(&mut self.closed_tabs)
+            {
                 update(p)
             }
             if let Some(scope) = &mut self.project.scope {
@@ -601,6 +606,7 @@ impl Ide {
                     .unwrap_or_else(|| self.active.min(self.docs.len().saturating_sub(1)));
                 self.history.retain(|(f, _)| !f.starts_with(p));
                 self.forward.retain(|(f, _)| !f.starts_with(p));
+                self.closed_tabs.retain(|(f, _)| !f.starts_with(p));
                 self.project.clipboard = None;
                 self.project.scope = None;
                 self.invalidate_paths();

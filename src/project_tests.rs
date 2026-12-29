@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn reopen_tabs_in_reverse_order_and_clamp_cursor() {
+    let (_tmp, mut ide) = setup();
+    let first = ide.docs[ide.active].path.clone();
+    ide.docs[ide.active].cursor = 4;
+    ide.close_tab(ide.active);
+    let second = ide.root_path().join("src/sample.rs");
+    ide.open(second.clone(), 0);
+    ide.close_tab(ide.active);
+    fs::write(&first, "я").unwrap();
+    ide.reopen_tab();
+    assert_eq!(ide.docs[ide.active].path, second);
+    ide.reopen_tab();
+    assert_eq!(ide.docs[ide.active].path, first);
+    assert_eq!(ide.docs[ide.active].jump, Some(1));
+    assert!(ide.closed_tabs.is_empty());
+}
+
 fn setup() -> (tempfile::TempDir, Ide) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
