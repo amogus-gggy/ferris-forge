@@ -301,7 +301,22 @@ fn reveal(path: &Path) -> io::Result<()> {
 }
 
 impl Ide {
+    fn project_folder<'a>(&self, p: &'a Path) -> &'a Path {
+        if self.remote.session.is_some() {
+            if self.files.iter().any(|f| f == p) {
+                p.parent().unwrap_or(p)
+            } else {
+                p
+            }
+        } else {
+            folder_of(p)
+        }
+    }
     pub fn refresh_project(&mut self) {
+        if let Some(s) = &self.remote.session {
+            s.request(json!(["scan"]));
+            return;
+        }
         let root = self.root_path().to_path_buf();
         self.files = scan(&root, &mut self.project.empty);
     }
@@ -329,7 +344,17 @@ impl Ide {
             self.refresh_project();
             return Ok(());
         }
-        check_path(self.root_path(), &path)?;
+        if self.remote.session.is_some() {
+            if !path.starts_with(self.root_path())
+                || matches!(action, Copy | Cut | Paste | Trash | Duplicate | Reveal)
+            {
+                return Err(io::Error::other(
+                    "Use the remote terminal for this operation",
+                ));
+            }
+        } else {
+            check_path(self.root_path(), &path)?;
+        }
         if path == self.root_path()
             && matches!(action, Move | Trash | Rename | Cut | Copy | Duplicate)
         {
@@ -347,7 +372,7 @@ impl Ide {
         match action {
             Open => self.open_item(&path),
             Find => {
-                if path.is_dir() {
+                if self.project_folder(&path) == path {
                     self.project.scope = Some(path)
                 } else {
                     self.project.scope = None;
@@ -377,7 +402,7 @@ impl Ide {
                     .clipboard
                     .clone()
                     .ok_or_else(|| io::Error::other("Nothing to paste"))?;
-                let target = folder_of(&path).join(
+                let target = self.project_folder(&path).join(
                     from.file_name()
                         .ok_or_else(|| io::Error::other("Invalid source"))?,
                 );
@@ -389,7 +414,7 @@ impl Ide {
                     self.project.clipboard = None
                 }
             }
-            Terminal if self.terminal.is_none() => self.shell_here(folder_of(&path))?,
+            Terminal if self.terminal.is_none() => self.shell_here(self.project_folder(&path))?,
             Reveal => reveal(&path)?,
             History | Diff => {
                 let path = if relative.as_os_str().is_empty() {
@@ -400,15 +425,18 @@ impl Ide {
                 self.project_git(path, action == History);
             }
             Cargo(sub) => {
-                let manifest = folder_of(&path)
+                let manifest = self
+                    .project_folder(&path)
                     .ancestors()
                     .take_while(|p| p.starts_with(self.root_path()))
                     .map(|p| p.join("Cargo.toml"))
-                    .find(|p| p.is_file())
+                    .find(|p| self.files.contains(p))
                     .ok_or_else(|| {
                         io::Error::other("No Cargo.toml in this directory or its parents")
                     })?;
-                check_path(self.root_path(), &manifest)?;
+                if self.remote.session.is_none() {
+                    check_path(self.root_path(), &manifest)?;
+                }
                 let mut args = vec![
                     "cargo".into(),
                     sub.into(),
@@ -422,9 +450,16 @@ impl Ide {
                 if matches!(sub, "check" | "build" | "clippy") {
                     args.push("--message-format=json".into());
                 }
+                if transport::active() {
+                    args[3] = transport::unix(Path::new(&args[3]));
+                }
                 self.start_task(args, true);
             }
             Run => {
+                if self.remote.session.is_some() && !self.docs.iter().any(|d| d.path == path) {
+                    self.remote_read(&path, 0, 0, "run");
+                    return Ok(());
+                }
                 self.open_item(&path);
                 if self.docs.get(self.active).is_some_and(|d| d.path == path)
                     && self.language().is_some_and(|l| l.language == "python")
@@ -545,6 +580,44 @@ impl Ide {
         if d.action == Refresh {
             return Ok(());
         }
+        if let Some(s) = &self.remote.session {
+            let name = d.input.trim();
+            let rel = |p: &Path| transport::unix(p.strip_prefix(self.root_path()).unwrap());
+            match d.action {
+                Folder | New(_) => {
+                    validate(name)?;
+                    let mut dest = self.project_folder(&d.path).join(name);
+                    if let New(ext) = d.action {
+                        if !ext.is_empty() && dest.extension().is_none() {
+                            dest.set_extension(ext);
+                        }
+                    }
+                    s.request(json!(["new", rel(&dest), d.action == Folder]));
+                }
+                Rename | Move => {
+                    if s.busy() {
+                        return Err(io::Error::other("Wait for save"));
+                    }
+                    let dest = if d.action == Rename {
+                        validate(name)?;
+                        d.path.with_file_name(name)
+                    } else {
+                        let mut folder = self.root_path().to_owned();
+                        for part in name.split('/') {
+                            if part != "." {
+                                validate(part)?;
+                                folder.push(part);
+                            }
+                        }
+                        folder.join(d.path.file_name().unwrap())
+                    };
+                    s.request(json!(["move", rel(&d.path), rel(&dest)]));
+                }
+                ReplaceShell => self.shell_here(self.project_folder(&d.path))?,
+                _ => return Err(io::Error::other("Unsupported remote operation")),
+            }
+            return Ok(());
+        }
         check_path(self.root_path(), &d.path)?;
         let name = d.input.trim();
         let p = &d.path;
@@ -613,7 +686,7 @@ impl Ide {
                 self.refresh_project();
                 self.persist();
             }
-            ReplaceShell => self.shell_here(folder_of(p))?,
+            ReplaceShell => self.shell_here(self.project_folder(p))?,
             _ => (),
         }
         Ok(())
@@ -648,7 +721,7 @@ impl Ide {
                 ui.spacing_mut().item_spacing.y = 10.;
                 if d.action != Refresh {
                     let subject = if matches!(d.action, Folder | New(_) | ReplaceShell) {
-                        folder_of(&d.path)
+                        self.project_folder(&d.path)
                     } else {
                         &d.path
                     };

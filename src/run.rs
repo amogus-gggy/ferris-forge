@@ -24,8 +24,7 @@ fn stream(r: impl Read + Send + 'static, tx: Sender<String>) {
 }
 impl Task {
     pub fn start(root: &Path, args: &[String]) -> std::io::Result<Self> {
-        let mut child = command(&args[0], root)
-            .args(&args[1..])
+        let mut child = transport::tool(root, args, &[], false)?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -60,10 +59,13 @@ pub fn targets(metadata: &Value) -> Vec<(String, String, String, PathBuf)> {
     for p in metadata["packages"].as_array().into_iter().flatten() {
         for t in p["targets"].as_array().into_iter().flatten() {
             let kind = t["kind"][0].as_str().unwrap_or("");
-            if let Some(path) = t["src_path"]
-                .as_str()
-                .and_then(|s| Path::new(s).canonicalize().ok())
-            {
+            if let Some(path) = t["src_path"].as_str().and_then(|s| {
+                if transport::active() {
+                    Some(PathBuf::from(s))
+                } else {
+                    Path::new(s).canonicalize().ok()
+                }
+            }) {
                 list.push((
                     p["name"].as_str().unwrap_or("").into(),
                     kind.into(),

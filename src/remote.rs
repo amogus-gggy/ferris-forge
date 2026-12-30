@@ -1,4 +1,8 @@
 use super::*;
+#[path = "credentials.rs"]
+mod credentials;
+pub(crate) use credentials::askpass;
+use credentials::{Auth, Credentials};
 use std::{
     io::{self, Read, Write},
     process::Stdio,
@@ -7,29 +11,34 @@ use std::{
 
 #[derive(Default)]
 pub struct Launcher {
-    pub headless: bool,
-    pub picker: Option<(bool, String)>,
+    pub session: Option<transport::Session>,
     pub open: bool,
     target: Target,
+    credentials: Credentials,
     running: Vec<(String, Receiver<Result<(), String>>)>,
     notice: String,
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Target {
     ssh: bool,
+    #[serde(default)]
+    auth: Auth,
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    port: String,
     distro: String,
     host: String,
-    project: String,
-    executable: String,
+    pub project: String,
 }
 
-fn quoted(value: &str) -> String {
+pub(super) fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 impl Target {
-    pub(super) fn prepare(&self) -> Result<(Command, String), String> {
+    pub(super) fn validate(&self) -> Result<(), String> {
         let valid = |s: &str| {
             !s.starts_with('-')
                 && s.bytes()
@@ -38,39 +47,60 @@ impl Target {
         if self.ssh && (self.host.is_empty() || !valid(&self.host)) {
             return Err("Enter user@host or an SSH config alias".into());
         }
-        if cfg!(windows) && !valid(&self.distro) {
+        let use_wsl = cfg!(windows) && !self.ssh;
+        if use_wsl && !valid(&self.distro) {
             return Err("Invalid WSL distribution name".into());
         }
-        for path in [&self.project, &self.executable] {
-            if !path.is_empty() && (!path.starts_with('/') || path.contains(char::is_control)) {
-                return Err("Use absolute Linux paths without control characters".into());
-            }
+        if !self.project.starts_with('/') || self.project.contains(char::is_control) {
+            return Err("Enter an absolute Linux project directory".into());
         }
-        if self.project.is_empty() {
-            return Err("Choose a project directory".into());
+        if self.ssh && !self.port.is_empty() && !matches!(self.port.parse::<u16>(), Ok(1..)) {
+            return Err("Enter a port between 1 and 65535".into());
         }
+        Ok(())
+    }
+    pub(super) fn prepare(&self, script: &str, tty: bool) -> Result<Command, String> {
+        self.prepare_command(script, tty, false)
+    }
+
+    // Only the initial file connection can ask the user to trust a new host.
+    pub(super) fn connect(&self, script: &str) -> Result<Command, String> {
+        self.prepare_command(script, false, true)
+    }
+
+    fn prepare_command(&self, script: &str, tty: bool, first: bool) -> Result<Command, String> {
+        self.validate()?;
         let mut args = Vec::new();
         if self.ssh {
+            args.push("ssh");
+            if !self.port.is_empty() {
+                args.extend(["-p", self.port.as_str()]);
+            }
             args.extend([
-                "ssh",
-                "-T",
+                if tty { "-tt" } else { "-T" },
                 "-x",
                 "-o",
-                "BatchMode=yes",
+                if !first && self.auth == Auth::System {
+                    "BatchMode=yes"
+                } else {
+                    "BatchMode=no"
+                },
                 "-o",
-                "StrictHostKeyChecking=yes",
+                if first {
+                    "StrictHostKeyChecking=ask"
+                } else {
+                    "StrictHostKeyChecking=yes"
+                },
                 "-o",
                 "ForwardAgent=no",
                 "-o",
                 "ConnectTimeout=12",
-                "--",
-                &self.host,
             ]);
         } else if !cfg!(windows) {
             return Err("WSL requires Windows".into());
         }
-        args.extend(["sh", "-s"]);
-        let mut cmd = if cfg!(windows) {
+
+        let mut cmd = if !self.ssh {
             let mut wsl = command("wsl.exe", &application_dir()?);
             if !self.distro.is_empty() {
                 wsl.args(["-d", &self.distro]);
@@ -81,23 +111,30 @@ impl Target {
             command(args.remove(0), &application_dir()?)
         };
         cmd.args(args);
-        // Keep user paths out of both Windows command-line parsing and SSH's remote command.
-        let exe = if self.executable.is_empty() {
-            r#""$HOME/.local/bin/ferris-forge""#.to_string()
+        if self.ssh {
+            self.configure(&mut cmd)?;
+            if first {
+                cmd.env(
+                    "SSH_ASKPASS",
+                    std::env::current_exe().map_err(|e| e.to_string())?,
+                )
+                .env("SSH_ASKPASS_REQUIRE", "force")
+                .env("FERRIS_FORGE_VERIFY_HOST", "1")
+                .env("LC_ALL", "C");
+                if self.auth == Auth::System {
+                    cmd.args([
+                        "-o",
+                        "PasswordAuthentication=no",
+                        "-o",
+                        "KbdInteractiveAuthentication=no",
+                    ]);
+                }
+            }
+            cmd.args(["--", &self.host, script]);
         } else {
-            quoted(&self.executable)
-        };
-        let script = format!(
-            r#"project={}
-editor={exe}
-[ -d "$project" ] || {{ echo "Missing folder: $project" >&2; exit 1; }}
-[ -x "$editor" ] || {{ echo "Missing executable: $editor" >&2; exit 1; }}
-export PATH="$HOME/.cargo/bin:$PATH"
-exec "$editor" --forge-server "$project"
-"#,
-            quoted(&self.project)
-        );
-        Ok((cmd, script))
+            cmd.args(["sh", "-c", script]);
+        }
+        Ok(cmd)
     }
 }
 
@@ -134,7 +171,7 @@ fn run(mut cmd: Command, script: String) -> io::Result<()> {
 
 impl Launcher {
     fn launch(&mut self, ctx: Context) {
-        let (cmd, script) = match self.target.prepare() {
+        let (cmd, script) = match self.target.prepare(":", false) {
             Ok(_) => {
                 let mut cmd = Command::new(std::env::current_exe().unwrap());
                 cmd.arg("--forge-client");
@@ -176,6 +213,21 @@ impl Launcher {
             }
             false
         });
+        if let Some(result) = self.credentials.poll() {
+            match result {
+                Ok(t) => {
+                    self.target = t;
+                    self.notice = "Connection saved".into();
+                    if self.credentials.connect {
+                        self.launch(ctx.clone());
+                    }
+                }
+                Err(e) => {
+                    self.open = true;
+                    self.notice = e;
+                }
+            }
+        }
         if !self.open {
             return;
         }
@@ -185,23 +237,47 @@ impl Launcher {
             .collapsible(false)
             .default_width(410.)
             .show(ctx, |ui| {
+                if self.credentials.busy() {
+                    ui.spinner();
+                    ui.label("Saving credentials...");
+                    return;
+                }
                 let t = &mut self.target;
                 if cfg!(windows) {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut t.ssh, false, "WSL");
-                        ui.selectable_value(&mut t.ssh, true, "SSH via WSL");
+                        ui.selectable_value(&mut t.ssh, true, "SSH");
                     });
-                    ui.label("WSL distribution");
-                    ui.add(TextEdit::singleline(&mut t.distro).hint_text("Default distribution"));
+                    if !t.ssh {
+                        self.credentials.clear();
+                        ui.label("WSL distribution");
+                        ui.add(
+                            TextEdit::singleline(&mut t.distro).hint_text("Default distribution"),
+                        );
+                    }
                 } else {
                     t.ssh = true;
                 }
                 if t.ssh {
+                    self.credentials.choose(ui, t, &mut self.notice);
+                    let old = (t.host.clone(), t.port.clone());
                     ui.label("SSH destination");
                     ui.add(
                         TextEdit::singleline(&mut t.host).hint_text("user@host or config alias"),
                     );
-                    ui.label("Requires a known host and key authentication.");
+                    ui.horizontal(|ui| {
+                        ui.label("Port");
+                        ui.add(
+                            TextEdit::singleline(&mut t.port)
+                                .desired_width(130.)
+                                .hint_text("SSH config or 22"),
+                        );
+                    });
+                    if old != (t.host.clone(), t.port.clone()) {
+                        self.credentials.clear();
+                        t.token.clear();
+                    }
+                    self.credentials.fields(ui, t);
                 }
                 ui.label("Project folder");
                 ui.add(
@@ -209,13 +285,23 @@ impl Launcher {
                         .hint_text("/home/user/project")
                         .desired_width(f32::INFINITY),
                 );
-                ui.label("Linux backend executable");
-                ui.add(
-                    TextEdit::singleline(&mut t.executable)
-                        .hint_text("$HOME/.local/bin/ferris-forge")
-                        .desired_width(f32::INFINITY),
-                );
-                if ui.button("Open in new window").clicked() {
+                ui.label("Local editor / SSH or WSL / Python 3 on target");
+                if t.ssh {
+                    let (save, open) = ui
+                        .horizontal(|ui| {
+                            (
+                                ui.button("Save connection").clicked(),
+                                ui.button("Save and connect").clicked(),
+                            )
+                        })
+                        .inner;
+                    if save || open {
+                        self.notice.clear();
+                        if let Err(e) = self.credentials.store(ctx.clone(), t.clone(), open) {
+                            self.notice = e;
+                        }
+                    }
+                } else if ui.button("Open in new window").clicked() {
                     self.launch(ctx.clone());
                 }
                 for (name, _) in &self.running {
@@ -228,6 +314,9 @@ impl Launcher {
                 }
             });
         self.open = visible;
+        if !visible {
+            self.credentials.clear();
+        }
     }
 }
 
@@ -251,7 +340,7 @@ mod tests {
                 host: host.into(),
                 ..ssh()
             }
-            .prepare()
+            .prepare(":", false)
             .is_err());
         }
         for project in ["", "~/code", "/tmp/a\nb"] {
@@ -259,58 +348,55 @@ mod tests {
                 project: project.into(),
                 ..ssh()
             }
-            .prepare()
+            .prepare(":", false)
             .is_err());
         }
     }
 
     #[test]
     fn ssh_uses_verified_hosts_and_keeps_paths_out_of_argv() {
-        let (cmd, script) = ssh().prepare().unwrap();
+        let cmd = ssh().prepare(":", false).unwrap();
+        assert_eq!(cmd.get_program(), "ssh");
         let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
-        assert!(args.ends_with(&["--", "dev@build-box", "sh", "-s"]));
+        assert!(args.ends_with(&["--", "dev@build-box", ":"]));
         assert!(args.contains(&"StrictHostKeyChecking=yes"));
         assert!(args.contains(&"BatchMode=yes"));
-        assert!(args.contains(&"-x"));
-        assert!(!args.iter().any(|s| s.contains("project")));
-        assert!(script.contains(r#"project='/home/me/it'\''s a $project'"#));
     }
-
-    #[cfg(unix)]
     #[test]
-    fn script_passes_one_literal_path_to_linux_editor() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("it's $HOME; false");
-        fs::create_dir(&folder).unwrap();
-        let exe = folder.join("test editor");
-        fs::write(
-            &exe,
-            "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = --forge-server ] && [ \"$0\" = \"$2/test editor\" ]\n",
-        )
-        .unwrap();
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
-        let target = Target {
-            project: folder.display().to_string(),
-            executable: exe.display().to_string(),
-            ..ssh()
-        };
-        let (_, script) = target.prepare().unwrap();
-        let mut cmd = Command::new("sh");
-        cmd.env_remove("DISPLAY");
-        run(cmd, script).unwrap();
+    fn only_initial_connection_prompts_for_unknown_hosts() {
+        let t = ssh();
+        let init = t.connect("true").unwrap();
+        assert!(init.get_args().any(|a| a == "StrictHostKeyChecking=ask"));
+        assert!(init
+            .get_envs()
+            .any(|(k, _)| k == "FERRIS_FORGE_VERIFY_HOST"));
+        for tty in [false, true] {
+            let task = t.prepare("true", tty).unwrap();
+            assert!(task.get_args().any(|a| a == "StrictHostKeyChecking=yes"));
+            assert!(!task
+                .get_envs()
+                .any(|(k, _)| k == "FERRIS_FORGE_VERIFY_HOST"));
+        }
     }
-
+    #[test]
+    fn ssh_custom_port() {
+        let mut target = ssh();
+        for port in ["0", "65536", "-V", "22 -v"] {
+            target.port = port.into();
+            assert!(target.prepare(":", false).is_err());
+        }
+        target.port = "2222".into();
+        let cmd = target.prepare(":", true).unwrap();
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(args.starts_with(&["-p", "2222", "-tt"]));
+    }
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires WSL with the matching backend installed"]
+    #[ignore = "requires WSL and Python 3"]
     fn wsl_launches_linux_process() {
-        let target = Target {
-            project: "/etc/skel".into(),
-            executable: String::new(),
+        transport::probe(Target {
+            project: "/tmp".into(),
             ..Default::default()
-        };
-        let (cmd, script) = target.prepare().unwrap();
-        transport::probe(cmd, script);
+        });
     }
 }

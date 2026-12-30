@@ -17,7 +17,7 @@ impl Ide {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if self.tick.elapsed() > Duration::from_secs(2) {
+        if self.remote.session.is_none() && self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
             self.branch = self.plugins.git().and_then(|_| read_branch(&root));
             for d in &mut self.docs {
@@ -164,12 +164,7 @@ impl Ide {
         let shell_focused = self.bottom
             && self.terminal_view
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let pressed = if !modal
-            && !self.remote.open
-            && self.remote.picker.is_none()
-            && !self.confirm
-            && !self.project.busy()
-        {
+        let pressed = if !modal && !self.remote.open && !self.confirm && !self.project.busy() {
             self.settings.values.take(ctx, shell_focused)
         } else {
             None
@@ -336,7 +331,7 @@ impl Ide {
                 && self.cargo().is_some()
                 && self.metadata.is_null()
                 && self.task.is_none()
-                && self.root_path().join("Cargo.toml").is_file()
+                && self.files.contains(&self.root_path().join("Cargo.toml"))
             {
                 self.exec("cargo metadata --no-deps --format-version 1");
             }
@@ -484,7 +479,14 @@ impl Ide {
         }
         if d.conflict {
             ui.colored_label(ORANGE, "Disk changed · save blocked");
-            if let Ok(fresh) = Doc::load(&d.path) {
+            let fresh = if let Some(s) = &self.remote.session {
+                s.conflicts
+                    .get(&d.path)
+                    .map(|raw| Doc::from_bytes(&d.path, raw.clone()))
+            } else {
+                Doc::load(&d.path).ok()
+            };
+            if let Some(fresh) = fresh {
                 ui.collapsing("Compare disk to buffer", |ui| {
                     ui.monospace(
                         similar::TextDiff::from_lines(&fresh.text, &d.text)
@@ -1260,10 +1262,12 @@ impl Ide {
                     ui.add_space(8.);
                     let width = (ui.available_width() - 110.).max(1.);
                     let text = if self.terminal_view {
-                        if cfg!(windows) {
+                        if transport::active() {
+                            "Remote shell".to_string()
+                        } else if cfg!(windows) {
                             "cmd.exe".to_string()
                         } else {
-                            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+                            std::env::var("SHELL").unwrap_or_else(|_| "sh".into())
                         }
                     } else {
                         self.last.join(" ")
@@ -1432,7 +1436,7 @@ impl Ide {
                     let shell = was_visible && self.terminal_view;
                     if self.project.after_trust.is_none()
                         && self.cargo().is_some()
-                        && self.root_path().join("Cargo.toml").is_file()
+                        && self.files.contains(&self.root_path().join("Cargo.toml"))
                     {
                         self.exec("cargo metadata --no-deps --format-version 1");
                     }

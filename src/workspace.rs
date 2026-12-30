@@ -203,6 +203,9 @@ impl Ide {
         atomic(&self.recent_path, &data)
     }
     pub(super) fn open_project(&mut self, p: PathBuf) {
+        if self.remote.session.is_some() {
+            return;
+        }
         self.persist();
         let dir = self
             .recent_path
@@ -251,6 +254,9 @@ impl Ide {
         json!({"command":self.run_choice,"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
     }
     pub(super) fn persist(&mut self) {
+        if self.remote.session.is_some() {
+            return;
+        }
         if self.root.is_none() {
             return;
         }

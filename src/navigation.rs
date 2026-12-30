@@ -6,7 +6,7 @@ pub struct Navigation {
     pub actions: Vec<Value>,
     pub action_snapshot: Vec<String>,
     focus: bool,
-    peek: Option<(Location, String)>,
+    pub(super) peek: Option<(Location, String)>,
 }
 impl Navigation {
     #[cfg(test)]
@@ -91,6 +91,9 @@ impl Ide {
         self.trusted && self.cargo().is_some() && p.extension().is_some_and(|e| e == "rs")
     }
     pub fn source_index(&mut self, p: &Path) -> Option<usize> {
+        if self.remote.session.is_some() {
+            return self.ensure(p);
+        }
         let path = p.canonicalize().ok()?;
         if path.starts_with(self.root_path()) {
             return self.ensure(&path);
@@ -109,6 +112,10 @@ impl Ide {
         Some(self.docs.len() - 1)
     }
     pub fn go_to(&mut self, path: PathBuf, line: usize, column: usize) {
+        if self.remote.session.is_some() && !self.docs.iter().any(|d| d.path == path) {
+            self.remote_read(&path, line, column, "open");
+            return;
+        }
         let Some(index) = self.source_index(&path) else {
             return;
         };
@@ -162,7 +169,17 @@ impl Ide {
                     .iter()
                     .find(|d| d.path == hit.0)
                     .map(|d| d.text.clone())
-                    .or_else(|| Doc::load(&hit.0).ok().map(|d| d.text));
+                    .or_else(|| {
+                        if transport::active() {
+                            None
+                        } else {
+                            Doc::load(&hit.0).ok().map(|d| d.text)
+                        }
+                    });
+                if source.is_none() && self.remote.session.is_some() {
+                    self.remote_read(&hit.0, hit.1, hit.2, "peek");
+                    return;
+                }
                 if let Some(source) = source {
                     let snippet = source
                         .lines()

@@ -40,22 +40,19 @@ cargo run --locked -- .
 
 To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. Launching with no path argument opens the start screen, with recent projects and options to open a folder or file, and **Close project** from the project menu returns to it. For a release editor add `--release` to the desktop build, installer and run commands. Keep `cargo build-plugins` unchanged. The guests always use the optimized `plugin` profile. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
+In Rust files, typing an opening bracket or double quote inserts its partner. Select text to wrap it. Backspace removes an empty pair, and Enter inside `{}` creates an indented block. Apostrophes stay single for lifetimes such as `&'a str`.
+
 ## Remote development
 
-Choose **Remote development…** on the start screen or in the file menu. The local desktop client owns the window, keyboard, clipboard and GPU. A headless Linux process handles workspace state, editor logic, layout, language services, Git, tasks and the terminal. It sends compressed drawing commands and texture updates over a private stdin/stdout stream. No X11 forwarding, WSLg or listening port is required. Input latency depends on the network. Use a trusted target and save before disconnecting.
+Choose **Remote development…** on the start screen or in the file menu. Select a WSL distribution or enter an SSH destination, then enter an absolute Linux project folder such as `/home/alex/demo`.
 
-Build the same revision on the client and the target. On the target follow the Linux build and plugin installation steps above. Enter the absolute Linux binary path or create the default link from the repository root.
+The entire editor runs locally. Connecting requests the directory listing only. Opening a document reads it into memory on demand. No checkout, local mirror, local recovery file or remote Ferris Forge installation is created. **Save before closing**. If disconnected, copy unsaved work before closing the window. Remote sessions do not reconnect automatically.
 
-```sh
-mkdir -p "$HOME/.local/bin"
-ln -s "$PWD/target/debug/ferris-forge" "$HOME/.local/bin/ferris-forge"
-```
-
-- **WSL** on Windows uses the named distribution or the default if blank. Enter a Linux folder such as `/home/alex/demo`.
-- **SSH** uses OpenSSH on Linux or inside the selected WSL distribution on Windows. Verify the host key and set up key authentication there first. Use `user@host` or an SSH config alias. Configure ports in `~/.ssh/config`. The client uses strict host key checking and batch mode, disables X11 and agent forwarding, and expects a clean stdout stream.
-- **Plugins** load from `plugins/` beside the actual Linux binary. Install the Wasm files there and use **Settings → Plugins** in the connected window to enable them and review permissions. Trust and permissions stay on the target. Rust requires Cargo and rust-analyzer, Git requires git, Python uses python or python3 and supports pylsp installed in the environment or in `plugins/python-lsp`. Rainbow Brackets uses the same Wasm runtime. Local grants and files are never copied automatically.
-
-Close the project to end the session. Reconnect by opening a new window. The launcher does not install the server or reconnect automatically.
+- **WSL** runs commands in the selected distribution. A blank name selects the default.
+- **SSH** runs the system OpenSSH client directly on Windows, Linux and macOS. No WSL installation is required. When prompted on first connection, compare the SHA256 fingerprint with the server console before accepting. OpenSSH remembers the key in known_hosts. Changed host keys block the connection. Enter `user@host` or a config alias, and optionally a custom port. Host key checking is strict.
+- **Saved connections** store one profile per destination and port. Choose **Password**, **Private key** or **SSH config** and click **Save and connect**. Imported OpenSSH private keys are re-encrypted in the IDE data directory. The original key is untouched. Passwords and key unlock secrets use Windows Credential Manager, macOS Keychain or Linux Secret Service. A working OS vault is required for saved secrets. **Forget** removes the profile and its managed credentials. SSH config mode uses your existing OpenSSH configuration and agent.
+- **File operations** require Python 3 on the target. The client sends a standard-library helper over stdin, without installing packages or writing a script to disk. The helper exits with the connection. It lists up to 100,000 entries, skips symbolic links and common build directories, and reads files up to 8 MiB. Saves check the previous contents and use a temporary file in the same directory for atomic replacement. Project search runs remotely and returns matching lines. Replace is limited to the active file. Use the remote terminal for copying or deleting files.
+- **Plugins** run from the local installation. Grant permissions in Settings and trust the project before launching external tools. Terminals, Cargo, Git, Python, language servers and plugin commands run on the target and require the corresponding tools there. SSH login records, shell history, tool caches and build outputs may remain on that machine.
 
 ## Plugins
 

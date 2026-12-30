@@ -7,6 +7,7 @@ mod git;
 mod icons;
 mod lsp;
 mod navigation;
+mod pairs;
 mod plugins;
 mod project;
 mod remote;
@@ -32,14 +33,10 @@ use std::{
 const APP_NAME: &str = "Ferris Forge";
 
 fn main() -> eframe::Result<()> {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
-    if path.as_deref() == Some(Path::new("--forge-server")) {
-        if let Err(err) = transport::serve() {
-            eprintln!("{err}");
-            std::process::exit(1);
-        }
-        return Ok(());
+    if let Some(ok) = remote::askpass() {
+        std::process::exit(if ok { 0 } else { 1 });
     }
+    let path = std::env::args_os().nth(1).map(PathBuf::from);
     let client = path.as_deref() == Some(Path::new("--forge-client"));
     eframe::run_native(
         APP_NAME,
@@ -49,7 +46,7 @@ fn main() -> eframe::Result<()> {
                 .with_icon(icons::app_icon())
                 .with_inner_size([1280., 820.])
                 .with_min_inner_size([680., 420.])
-                .with_decorations(client || !cfg!(windows)),
+                .with_decorations(!cfg!(windows)),
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -153,6 +150,9 @@ struct Ide {
 }
 impl Ide {
     fn ensure(&mut self, p: &Path) -> Option<usize> {
+        if self.remote.session.is_some() {
+            return self.docs.iter().position(|d| d.path == p);
+        }
         let p = p.canonicalize().ok()?;
         let inside = p.starts_with(self.root_path());
         if !inside {
@@ -182,6 +182,10 @@ impl Ide {
         }) else {
             return;
         };
+        if self.remote.session.is_some() && !self.docs.iter().any(|d| d.path == path) {
+            self.remote_read(&path, cursor, 0, "offset");
+            return;
+        }
         let Some(i) = self.source_index(&path) else {
             return;
         };
@@ -199,6 +203,10 @@ impl Ide {
         self.focus_edit = true;
     }
     fn open(&mut self, p: PathBuf, line: usize) {
+        if self.remote.session.is_some() && !self.docs.iter().any(|d| d.path == p) {
+            self.remote_read(&p, line, 0, "open");
+            return;
+        }
         let old = self
             .docs
             .get(self.active)
@@ -221,6 +229,9 @@ impl Ide {
         }
     }
     fn save_all(&mut self) -> bool {
+        if self.remote.session.is_some() {
+            return self.remote_save(None);
+        }
         for d in &mut self.docs {
             if d.conflict {
                 self.status = "Resolve external changes first".into();
@@ -248,16 +259,19 @@ impl Ide {
             self.status = "Stop the running task first".into();
             return;
         }
-        if (plugin
+        let save = plugin
             || args[0] == "cargo"
                 && args.get(1).is_some_and(|s| {
                     matches!(
                         s.as_str(),
                         "build" | "check" | "clippy" | "test" | "run" | "doc"
                     )
-                }))
-            && !self.save_all()
+                });
+        if save && self.remote.session.is_some() && !self.remote_save(Some((args.clone(), plugin)))
         {
+            return;
+        }
+        if save && self.remote.session.is_none() && !self.save_all() {
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -521,6 +535,16 @@ impl Ide {
         if !changes.is_empty() {
             let mut plan = vec![];
             for (u, edits) in &changes {
+                if let Some(path) = lsp::path(u) {
+                    if self.remote.session.is_some()
+                        && self.files.contains(&path)
+                        && !self.docs.iter().any(|d| d.path == path)
+                    {
+                        self.remote.session.as_mut().unwrap().edit = Some(r.clone());
+                        self.remote_read(&path, 0, 0, "edit");
+                        return;
+                    }
+                }
                 let Some(i) = lsp::path(u).and_then(|p| self.ensure(&p)) else {
                     self.status = "Cannot edit all affected files".into();
                     return;

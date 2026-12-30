@@ -149,6 +149,9 @@ impl Ide {
             return;
         }
         let doc = self.docs.remove(i);
+        if let Some(s) = &mut self.remote.session {
+            s.conflicts.remove(&doc.path);
+        }
         self.closed_tabs.push((doc.path, doc.cursor));
         if self.closed_tabs.len() > 32 {
             self.closed_tabs.remove(0);
@@ -160,6 +163,10 @@ impl Ide {
     }
     pub fn reopen_tab(&mut self) {
         while let Some((path, cursor)) = self.closed_tabs.pop() {
+            if self.remote.session.is_some() {
+                self.remote_read(&path, cursor, 0, "offset");
+                return;
+            }
             let count = self.docs.len();
             let Some(i) = self.source_index(&path) else {
                 continue;
@@ -452,6 +459,11 @@ impl Ide {
         let guides = ui.painter().add(Shape::Noop);
         let output = scroll.show(&mut code, |ui| {
             let id = ui.make_persistent_id(&d.path);
+            let original = if extension == "rs" && !d.readonly && d.jump.is_none() {
+                pairs::prepare(ui, id, &d.text, self.settings.values.indent)
+            } else {
+                None
+            };
             let mut view;
             let buffer: &mut dyn TextBuffer = if d.readonly {
                 view = d.text.as_str();
@@ -470,6 +482,9 @@ impl Ide {
                 .desired_rows((rect.height() / height).floor() as usize)
                 .layouter(&mut |ui, s, _| highlight(ui, s, size, extension, &mut self.plugins))
                 .show(ui);
+            if let Some(events) = original {
+                ui.input_mut(|i| i.events = events);
+            }
             if self.focus_edit {
                 out.response.request_focus();
                 self.focus_edit = false

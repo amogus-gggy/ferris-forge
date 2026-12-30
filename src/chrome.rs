@@ -267,8 +267,8 @@ pub fn panel_frame(ctx: &Context) -> Frame {
 
 impl Ide {
     pub fn pick_folder(&mut self) {
-        if self.remote.headless {
-            self.remote.picker = Some((true, self.root_path().display().to_string()));
+        if self.remote.session.is_some() {
+            self.remote.open = true;
             return;
         }
         if let Some(p) = rfd::FileDialog::new().pick_folder() {
@@ -276,8 +276,8 @@ impl Ide {
         }
     }
     pub fn pick_file(&mut self) {
-        if self.remote.headless {
-            self.remote.picker = Some((false, format!("{}/", self.root_path().display())));
+        if self.remote.session.is_some() {
+            self.nav.prompt("File");
             return;
         }
         if let Some(p) = rfd::FileDialog::new()
@@ -292,7 +292,7 @@ impl Ide {
         }
     }
     fn file_menu(&mut self, ui: &mut Ui) {
-        if !self.remote.headless && action(ui, "Remote development…", "") {
+        if action(ui, "Remote development…", "") {
             self.remote.open = true;
         }
         if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {

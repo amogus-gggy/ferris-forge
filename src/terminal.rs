@@ -24,40 +24,58 @@ fn size(rows: u16, cols: u16) -> PtySize {
 impl Terminal {
     fn start(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let pair = native_pty_system().openpty(size(24, 100))?;
-        #[cfg(windows)]
-        let mut cmd = {
+        let mut cmd = if transport::active() {
+            let c = transport::shell(root)?;
+            let mut shell = CommandBuilder::new(c.get_program());
+            for a in c.get_args() {
+                shell.arg(a);
+            }
+            for (name, value) in c.get_envs() {
+                if let Some(value) = value {
+                    shell.env(name, value);
+                }
+            }
+            shell
+        } else {
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut cmd = CommandBuilder::new(
+                    PathBuf::from(
+                        std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
+                    )
+                    .join("System32")
+                    .join("cmd.exe"),
+                );
+                cmd.arg("/D");
+                cmd
+            };
+            #[cfg(not(windows))]
             let mut cmd = CommandBuilder::new(
-                PathBuf::from(
-                    std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
-                )
-                .join("System32")
-                .join("cmd.exe"),
+                std::env::var_os("SHELL")
+                    .filter(|p| Path::new(p).is_file())
+                    .unwrap_or_else(|| "sh".into()),
             );
-            cmd.arg("/D");
+            // cmd treats verbatim drive paths returned by canonicalize as UNC.
+            #[cfg(windows)]
+            let root = {
+                use std::os::windows::ffi::{OsStrExt, OsStringExt};
+                use std::path::{Component, Prefix};
+                match root.components().next() {
+                    Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)) => {
+                        let wide: Vec<_> = root.as_os_str().encode_wide().skip(4).collect();
+                        PathBuf::from(std::ffi::OsString::from_wide(&wide))
+                    }
+                    Some(Component::Prefix(p))
+                        if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
+                    {
+                        return Err("Map the network folder to a drive before using cmd.exe".into())
+                    }
+                    _ => root.to_owned(),
+                }
+            };
+            cmd.cwd(root);
             cmd
         };
-        #[cfg(not(windows))]
-        let mut cmd =
-            CommandBuilder::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
-        // cmd treats verbatim drive paths returned by canonicalize as UNC.
-        #[cfg(windows)]
-        let root = {
-            use std::os::windows::ffi::{OsStrExt, OsStringExt};
-            use std::path::{Component, Prefix};
-            match root.components().next() {
-                Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)) => {
-                    let wide: Vec<_> = root.as_os_str().encode_wide().skip(4).collect();
-                    PathBuf::from(std::ffi::OsString::from_wide(&wide))
-                }
-                Some(Component::Prefix(p))
-                    if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
-                {
-                    return Err("Map the network folder to a drive before using cmd.exe".into())
-                }
-                _ => root.to_owned(),
-            }
-        };
-        cmd.cwd(root);
         cmd.env("TERM", "xterm-256color");
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
@@ -337,10 +355,13 @@ impl Ide {
         }
     }
     pub fn shell_panel(&mut self, ui: &mut Ui) {
+        if self.terminal.as_ref().is_some_and(|t| t.ended)
+            && ui.button("Shell exited. Restart").clicked()
+        {
+            self.terminal = None;
+            self.start_shell();
+        }
         if let Some(t) = &mut self.terminal {
-            if t.ended {
-                ui.label("Shell exited. Close the session to start another.");
-            }
             if let Some(err) = t.show(ui, self.settings.values.terminal_size) {
                 self.status = err
             }

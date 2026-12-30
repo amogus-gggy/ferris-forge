@@ -63,12 +63,14 @@ impl Doc {
         if !path.is_file() || path.metadata()?.len() > 8 * 1024 * 1024 {
             return Err(io::Error::other("Expected a regular file up to 8 MiB"));
         }
-        let raw = fs::read(path)?;
+        Ok(Self::from_bytes(path, fs::read(path)?))
+    }
+    pub fn from_bytes(path: &Path, raw: Vec<u8>) -> Self {
         let readonly = std::str::from_utf8(&raw).is_err() || raw.contains(&0);
         let text = String::from_utf8_lossy(&raw)
             .trim_start_matches('\u{feff}')
             .replace("\r\n", "\n");
-        Ok(Self {
+        Self {
             path: path.into(),
             base: text.clone(),
             text,
@@ -77,7 +79,7 @@ impl Doc {
             conflict: false,
             cursor: 0,
             jump: None,
-        })
+        }
     }
     pub fn dirty(&self) -> bool {
         self.text != self.base
@@ -95,6 +97,14 @@ impl Doc {
                 "Read-only or changed on disk. Compare before saving.",
             ));
         }
+        let data = self.encoded();
+        atomic(&self.path, &data)?;
+        self.raw = data;
+        self.base.clone_from(&self.text);
+        self.conflict = false;
+        Ok(())
+    }
+    pub fn encoded(&self) -> Vec<u8> {
         let mut data = if self.crlf() {
             self.text.replace('\n', "\r\n")
         } else {
@@ -103,11 +113,7 @@ impl Doc {
         if self.raw.starts_with(b"\xef\xbb\xbf") {
             data.insert(0, '\u{feff}')
         }
-        atomic(&self.path, data.as_bytes())?;
-        self.raw = data.into_bytes();
-        self.base.clone_from(&self.text);
-        self.conflict = false;
-        Ok(())
+        data.into_bytes()
     }
     pub fn position(&self) -> Value {
         let s: String = self.text.chars().take(self.cursor).collect();

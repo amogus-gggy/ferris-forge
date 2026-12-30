@@ -105,30 +105,41 @@ pub struct Git {
 }
 
 fn execute(root: &Path, args: &[String], input: Option<&str>) -> Result<Vec<u8>> {
-    let mut child = command("git", root)
-        .args([
-            "--no-pager",
-            "--literal-pathspecs",
-            "-c",
-            "advice.detachedHead=false",
-            "-c",
-            "color.ui=false",
-            "-c",
-            "core.quotepath=false",
-        ])
-        .args(args)
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Git · {e}"))?;
+    let mut argv: Vec<String> = [
+        "git",
+        "--no-pager",
+        "--literal-pathspecs",
+        "-c",
+        "advice.detachedHead=false",
+        "-c",
+        "color.ui=false",
+        "-c",
+        "core.quotepath=false",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    argv.extend_from_slice(args);
+    let mut child = transport::tool(
+        root,
+        &argv,
+        &[
+            ("LC_ALL".into(), "C".into()),
+            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+            ("GCM_INTERACTIVE".into(), "never".into()),
+        ],
+        false,
+    )
+    .map_err(|e| e.to_string())?
+    .stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|e| format!("Git · {e}"))?;
     let write = if let Some(data) = input {
         child.stdin.take().unwrap().write_all(data.as_bytes())
     } else {
@@ -223,12 +234,20 @@ fn preview(root: &Path, target: Target, commands: &[Vec<String>]) -> Result<View
     if let Target::File(path, false) = &target {
         if text.is_empty() && execute(root, &commands[1], None).is_ok_and(|s| !s.is_empty()) {
             let p = root.join(path);
-            if !p.is_symlink() && p.is_file() && p.canonicalize().is_ok_and(|p| p.starts_with(root))
+            if transport::active()
+                || (!p.is_symlink()
+                    && p.is_file()
+                    && p.canonicalize().is_ok_and(|p| p.starts_with(root)))
             {
                 let mut buf = vec![];
-                fs::File::open(p)
-                    .and_then(|f| f.take(1_000_000).read_to_end(&mut buf))
-                    .map_err(|e| e.to_string())?;
+                if transport::active() {
+                    buf = transport::preview(path).map_err(|e| e.to_string())?;
+                    buf.truncate(1_000_000);
+                } else {
+                    fs::File::open(p)
+                        .and_then(|f| f.take(1_000_000).read_to_end(&mut buf))
+                        .map_err(|e| e.to_string())?;
+                }
                 if buf.contains(&0) {
                     text = "Binary file".into()
                 } else {
@@ -248,7 +267,7 @@ fn preview(root: &Path, target: Target, commands: &[Vec<String>]) -> Result<View
     Ok(View::new(target, text))
 }
 fn perform(root: &Path, job: Job, context: usize, provider: &wasm::Guest) -> Result<Reply> {
-    if !root.join(".git").exists() && !matches!(job.op, Operation::Init) {
+    if !transport::git_repo(root) && !matches!(job.op, Operation::Init) {
         return Err("Open the root of a Git repository or initialize one here.".into());
     }
     let mut message = String::new();
@@ -435,6 +454,10 @@ impl Ide {
                                 .cloned()
                                 .unwrap_or_default();
                         }
+                        if transport::active() {
+                            transport::mark_git_repo();
+                            self.branch = Some(repo.branch.clone());
+                        }
                         self.git.repo = repo;
                     }
                     if reply.reset {
@@ -449,7 +472,9 @@ impl Ide {
                     }
                     if reply.changed {
                         self.refresh_project();
-                        self.branch = read_branch(self.root_path());
+                        if !transport::active() {
+                            self.branch = read_branch(self.root_path());
+                        }
                         self.tick = Instant::now() - Duration::from_secs(3);
                         self.hits.clear();
                         self.preview.clear();
@@ -461,7 +486,7 @@ impl Ide {
         }
         let visible = self.tree && self.side == 4;
         if self.git.confirm.is_none()
-            && self.root_path().join(".git").exists()
+            && transport::git_repo(self.root_path())
             && (visible || self.settings.values.git_badges)
             && (self.git.updated.is_none()
                 || self.settings.values.git_refresh

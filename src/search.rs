@@ -170,6 +170,23 @@ impl Ide {
             self.next_match(false, true);
             return;
         }
+        if project {
+            if let Some(s) = &self.remote.session {
+                if replace {
+                    self.status = "Remote replace is available in the active file".into();
+                    return;
+                }
+                let rel = |p: &Path| transport::unix(p.strip_prefix(self.root_path()).unwrap_or(p));
+                s.request(json!([
+                    "search",
+                    self.search,
+                    self.regex,
+                    self.case,
+                    self.project.scope.as_deref().map(rel),
+                    self.docs.iter().map(|d| rel(&d.path)).collect::<Vec<_>>()
+                ]));
+            }
+        }
         let paths = if project {
             self.files
                 .iter()
@@ -197,6 +214,9 @@ impl Ide {
             let d = if let Some(d) = self.docs.iter().find(|d| d.path == p) {
                 d
             } else {
+                if self.remote.session.is_some() {
+                    continue;
+                }
                 let Ok(doc) = Doc::load(&p) else { continue };
                 owned = doc;
                 &owned
