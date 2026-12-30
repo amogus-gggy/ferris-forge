@@ -14,6 +14,7 @@ mod run;
 mod search;
 mod settings;
 mod terminal;
+mod transport;
 mod ui;
 mod wasm;
 mod workspace;
@@ -32,6 +33,14 @@ const APP_NAME: &str = "Ferris Forge";
 
 fn main() -> eframe::Result<()> {
     let path = std::env::args_os().nth(1).map(PathBuf::from);
+    if path.as_deref() == Some(Path::new("--forge-server")) {
+        if let Err(err) = transport::serve() {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let client = path.as_deref() == Some(Path::new("--forge-client"));
     eframe::run_native(
         APP_NAME,
         eframe::NativeOptions {
@@ -40,11 +49,14 @@ fn main() -> eframe::Result<()> {
                 .with_icon(icons::app_icon())
                 .with_inner_size([1280., 820.])
                 .with_min_inner_size([680., 420.])
-                .with_decorations(!cfg!(windows)),
+                .with_decorations(client || !cfg!(windows)),
             ..Default::default()
         },
         Box::new(move |cc| {
             chrome::install_fonts(&cc.egui_ctx);
+            if client {
+                return Ok(Box::new(transport::Client::start(cc.egui_ctx.clone())?));
+            }
             let mut ide = Ide::new(path);
             if let Ok(exe) = std::env::current_exe() {
                 ide.plugins = plugins::Plugins::start(exe.with_file_name("plugins"));
@@ -60,6 +72,15 @@ fn data_dir() -> PathBuf {
         .to_path_buf()
 }
 fn command(tool: &str, root: &Path) -> Command {
+    #[cfg(unix)]
+    let tool = if tool == "python"
+        && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.join("python").is_file())
+    {
+        "python3"
+    } else {
+        tool
+    };
     let mut c = Command::new(tool);
     #[cfg(windows)]
     {

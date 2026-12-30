@@ -267,11 +267,19 @@ pub fn panel_frame(ctx: &Context) -> Frame {
 
 impl Ide {
     pub fn pick_folder(&mut self) {
+        if self.remote.headless {
+            self.remote.picker = Some((true, self.root_path().display().to_string()));
+            return;
+        }
         if let Some(p) = rfd::FileDialog::new().pick_folder() {
             self.open_project(p)
         }
     }
     pub fn pick_file(&mut self) {
+        if self.remote.headless {
+            self.remote.picker = Some((false, format!("{}/", self.root_path().display())));
+            return;
+        }
         if let Some(p) = rfd::FileDialog::new()
             .pick_file()
             .and_then(|p| p.canonicalize().ok())
@@ -284,7 +292,7 @@ impl Ide {
         }
     }
     fn file_menu(&mut self, ui: &mut Ui) {
-        if action(ui, "Remote development…", "") {
+        if !self.remote.headless && action(ui, "Remote development…", "") {
             self.remote.open = true;
         }
         if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {

@@ -130,7 +130,7 @@ impl Ide {
             }
         }
     }
-    fn draw(&mut self, ctx: &Context) {
+    pub(super) fn draw(&mut self, ctx: &Context) {
         self.apply_pending_close();
         self.plugins.poll_loads(ctx);
         if self.root.is_none() {
@@ -164,7 +164,12 @@ impl Ide {
         let shell_focused = self.bottom
             && self.terminal_view
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let pressed = if !modal && !self.remote.open && !self.confirm && !self.project.busy() {
+        let pressed = if !modal
+            && !self.remote.open
+            && self.remote.picker.is_none()
+            && !self.confirm
+            && !self.project.busy()
+        {
             self.settings.values.take(ctx, shell_focused)
         } else {
             None

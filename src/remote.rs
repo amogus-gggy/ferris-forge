@@ -7,14 +7,16 @@ use std::{
 
 #[derive(Default)]
 pub struct Launcher {
+    pub headless: bool,
+    pub picker: Option<(bool, String)>,
     pub open: bool,
     target: Target,
     running: Vec<(String, Receiver<Result<(), String>>)>,
     notice: String,
 }
 
-#[derive(Default)]
-struct Target {
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Target {
     ssh: bool,
     distro: String,
     host: String,
@@ -27,7 +29,7 @@ fn quoted(value: &str) -> String {
 }
 
 impl Target {
-    fn prepare(&self) -> Result<(Command, String), String> {
+    pub(super) fn prepare(&self) -> Result<(Command, String), String> {
         let valid = |s: &str| {
             !s.starts_with('-')
                 && s.bytes()
@@ -52,13 +54,13 @@ impl Target {
             args.extend([
                 "ssh",
                 "-T",
-                "-X",
+                "-x",
                 "-o",
                 "BatchMode=yes",
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
-                "ForwardX11Trusted=no",
+                "ForwardAgent=no",
                 "-o",
                 "ConnectTimeout=12",
                 "--",
@@ -85,20 +87,13 @@ impl Target {
         } else {
             quoted(&self.executable)
         };
-        let display = if self.ssh {
-            r#"unset WAYLAND_DISPLAY
-[ -n "$DISPLAY" ] || { echo 'SSH X11 forwarding unavailable' >&2; exit 1; }"#
-        } else {
-            r#"[ -n "$DISPLAY$WAYLAND_DISPLAY" ] || { echo 'WSLg unavailable' >&2; exit 1; }"#
-        };
         let script = format!(
-            r#"{display}
-project={}
+            r#"project={}
 editor={exe}
 [ -d "$project" ] || {{ echo "Missing folder: $project" >&2; exit 1; }}
 [ -x "$editor" ] || {{ echo "Missing executable: $editor" >&2; exit 1; }}
 export PATH="$HOME/.cargo/bin:$PATH"
-exec "$editor" "$project" </dev/null
+exec "$editor" --forge-server "$project"
 "#,
             quoted(&self.project)
         );
@@ -140,7 +135,11 @@ fn run(mut cmd: Command, script: String) -> io::Result<()> {
 impl Launcher {
     fn launch(&mut self, ctx: Context) {
         let (cmd, script) = match self.target.prepare() {
-            Ok(plan) => plan,
+            Ok(_) => {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.arg("--forge-client");
+                (cmd, serde_json::to_string(&self.target).unwrap())
+            }
             Err(e) => {
                 self.notice = e;
                 return;
@@ -202,7 +201,7 @@ impl Launcher {
                     ui.add(
                         TextEdit::singleline(&mut t.host).hint_text("user@host or config alias"),
                     );
-                    ui.label("Requires a known host, key authentication and X11 forwarding.");
+                    ui.label("Requires a known host and key authentication.");
                 }
                 ui.label("Project folder");
                 ui.add(
@@ -210,7 +209,7 @@ impl Launcher {
                         .hint_text("/home/user/project")
                         .desired_width(f32::INFINITY),
                 );
-                ui.label("Linux executable on the target");
+                ui.label("Linux backend executable");
                 ui.add(
                     TextEdit::singleline(&mut t.executable)
                         .hint_text("$HOME/.local/bin/ferris-forge")
@@ -272,7 +271,7 @@ mod tests {
         assert!(args.ends_with(&["--", "dev@build-box", "sh", "-s"]));
         assert!(args.contains(&"StrictHostKeyChecking=yes"));
         assert!(args.contains(&"BatchMode=yes"));
-        assert!(args.contains(&"-X"));
+        assert!(args.contains(&"-x"));
         assert!(!args.iter().any(|s| s.contains("project")));
         assert!(script.contains(r#"project='/home/me/it'\''s a $project'"#));
     }
@@ -287,7 +286,7 @@ mod tests {
         let exe = folder.join("test editor");
         fs::write(
             &exe,
-            "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$0\" = \"$1/test editor\" ]\n",
+            "#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = --forge-server ] && [ \"$0\" = \"$2/test editor\" ]\n",
         )
         .unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
@@ -298,20 +297,20 @@ mod tests {
         };
         let (_, script) = target.prepare().unwrap();
         let mut cmd = Command::new("sh");
-        cmd.env("DISPLAY", ":1");
+        cmd.env_remove("DISPLAY");
         run(cmd, script).unwrap();
     }
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires a running WSLg distribution"]
+    #[ignore = "requires WSL with the matching backend installed"]
     fn wsl_launches_linux_process() {
         let target = Target {
-            project: "/tmp".into(),
-            executable: "/usr/bin/test".into(),
+            project: "/etc/skel".into(),
+            executable: String::new(),
             ..Default::default()
         };
         let (cmd, script) = target.prepare().unwrap();
-        run(cmd, script).unwrap();
+        transport::probe(cmd, script);
     }
 }

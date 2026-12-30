@@ -42,19 +42,20 @@ To open a different project, replace `.` with a directory, `Cargo.toml` or a fil
 
 ## Remote development
 
-Choose **Remote development…** on the start screen or in the file menu. The Linux editor runs in a separate window on the target. Files, recovery data, plugins, project trust, Git, the terminal and language servers all stay on that machine. Keep the connection open and save before disconnecting.
+Choose **Remote development…** on the start screen or in the file menu. The local desktop client owns the window, keyboard, clipboard and GPU. A headless Linux process handles workspace state, editor logic, layout, language services, Git, tasks and the terminal. It sends compressed drawing commands and texture updates over a private stdin/stdout stream. No X11 forwarding, WSLg or listening port is required. Input latency depends on the network. Use a trusted target and save before disconnecting.
 
-Build the Linux editor on the target using the build instructions above. Enter its absolute executable path in the dialog or link it to the default location from the repository root.
+Build the same revision on the client and the target. On the target follow the Linux build and plugin installation steps above. Enter the absolute Linux binary path or create the default link from the repository root.
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 ln -s "$PWD/target/debug/ferris-forge" "$HOME/.local/bin/ferris-forge"
 ```
 
-- **WSL** requires Windows with WSLg. Choose a distribution or leave it blank for the default. Enter a Linux project directory such as `/home/alex/demo` and click **Open in new window**.
-- **SSH** uses OpenSSH with X11 forwarding. On Windows the selected WSL distribution provides the SSH client, config, keys and display. On Linux the client uses the current desktop session. Use a trusted host with X11 forwarding enabled, xauth and a working graphics driver. Verify the host key independently and set up key authentication in that client before connecting. Enter `user@host` or a config alias. Configure custom ports in `~/.ssh/config`. The launcher uses batch mode and strict host key checking.
+- **WSL** on Windows uses the named distribution or the default if blank. Enter a Linux folder such as `/home/alex/demo`.
+- **SSH** uses OpenSSH on Linux or inside the selected WSL distribution on Windows. Verify the host key and set up key authentication there first. Use `user@host` or an SSH config alias. Configure ports in `~/.ssh/config`. The client uses strict host key checking and batch mode, disables X11 and agent forwarding, and expects a clean stdout stream.
+- **Plugins** load from `plugins/` beside the actual Linux binary. Install the Wasm files there and use **Settings → Plugins** in the connected window to enable them and review permissions. Trust and permissions stay on the target. Rust requires Cargo and rust-analyzer, Git requires git, Python uses python or python3 and supports pylsp installed in the environment or in `plugins/python-lsp`. Rainbow Brackets uses the same Wasm runtime. Local grants and files are never copied automatically.
 
-SSH is experimental. Graphics support and latency depend on the X11 connection. A server with only shell access cannot display the editor. The launcher does not copy projects or install software on the server.
+Close the project to end the session. Reconnect by opening a new window. The launcher does not install the server or reconnect automatically.
 
 ## Plugins
 
