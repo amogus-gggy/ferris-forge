@@ -88,7 +88,7 @@ impl Ide {
     // External sources are only opened by explicit navigation in trusted workspaces.
     // They never pass through ensure(), which is also used for edits and recovery.
     fn external_source(&self, p: &Path) -> bool {
-        self.trusted && self.cargo().is_some() && p.extension().is_some_and(|e| e == "rs")
+        self.workspace.trusted && self.cargo().is_some() && p.extension().is_some_and(|e| e == "rs")
     }
     pub fn source_index(&mut self, p: &Path) -> Option<usize> {
         if self.remote.session.is_some() {
@@ -102,39 +102,39 @@ impl Ide {
             self.status = "Outside workspace".into();
             return None;
         }
-        if let Some(i) = self.docs.iter().position(|d| d.path == path) {
+        if let Some(i) = self.tabs.docs.iter().position(|d| d.path == path) {
             return Some(i);
         }
         let mut doc = Doc::load(&path).ok()?;
         doc.readonly = true;
-        self.closed_tabs.retain(|(p, _)| *p != path);
-        self.docs.push(doc);
-        Some(self.docs.len() - 1)
+        self.tabs.closed_tabs.retain(|(p, _)| *p != path);
+        self.tabs.docs.push(doc);
+        Some(self.tabs.docs.len() - 1)
     }
     pub fn go_to(&mut self, path: PathBuf, line: usize, column: usize) {
-        if self.remote.session.is_some() && !self.docs.iter().any(|d| d.path == path) {
+        if self.remote.session.is_some() && !self.tabs.docs.iter().any(|d| d.path == path) {
             self.remote_read(&path, line, column, "open");
             return;
         }
         let Some(index) = self.source_index(&path) else {
             return;
         };
-        let d = &self.docs[index];
+        let d = &self.tabs.docs[index];
         let position = json!({"line":line,"character":column});
         let Some(byte) = offset(&d.text, &position) else {
             self.status = "Location has changed".into();
             return;
         };
         let cursor = d.text[..byte].chars().count();
-        if let Some(old) = self.docs.get(self.active) {
-            self.history.push((old.path.clone(), old.cursor));
+        if let Some(old) = self.tabs.docs.get(self.tabs.active) {
+            self.tabs.history.push((old.path.clone(), old.cursor));
         }
-        self.forward.clear();
-        self.active = index;
-        let d = &mut self.docs[index];
+        self.tabs.forward.clear();
+        self.tabs.active = index;
+        let d = &mut self.tabs.docs[index];
         d.cursor = cursor;
         d.jump = Some(cursor);
-        self.focus_edit = true;
+        self.tabs.focus = true;
     }
     pub fn show_locations(&mut self, method: &str, result: &Value) {
         let mut hits = Vec::new();
@@ -144,7 +144,7 @@ impl Ide {
             .unwrap_or(std::slice::from_ref(result))
         {
             if let Some(mut hit) = location(item, method) {
-                if let Some(d) = self.docs.iter().find(|d| d.path == hit.0) {
+                if let Some(d) = self.tabs.docs.iter().find(|d| d.path == hit.0) {
                     if let Some(source) = d.text.lines().nth(hit.1) {
                         hit.3 = source.trim().chars().take(160).collect()
                     }
@@ -153,18 +153,22 @@ impl Ide {
             }
         }
         hits.dedup();
-        self.hits = hits;
-        self.status = format!("{} locations", self.hits.len());
-        if self.hits.is_empty() {
+        self.language.hits = hits;
+        self.status = format!("{} locations", self.language.hits.len());
+        if self.language.hits.is_empty() {
             return;
         }
-        if self.hits.len() == 1 && method != "references" && !method.starts_with("callHierarchy/") {
-            let hit = self.hits[0].clone();
+        if self.language.hits.len() == 1
+            && method != "references"
+            && !method.starts_with("callHierarchy/")
+        {
+            let hit = self.language.hits[0].clone();
             if method == "peek" {
                 if !hit.0.starts_with(self.root_path()) && !self.external_source(&hit.0) {
                     return;
                 }
                 let source = self
+                    .tabs
                     .docs
                     .iter()
                     .find(|d| d.path == hit.0)
@@ -195,8 +199,8 @@ impl Ide {
                 self.go_to(hit.0, hit.1, hit.2)
             }
         } else {
-            self.panel = PanelTab::Locations;
-            self.bottom = true;
+            self.layout.panel = PanelTab::Locations;
+            self.layout.bottom = true;
         }
     }
     fn local_navigation(&mut self, ctx: &Context) {
@@ -228,7 +232,9 @@ impl Ide {
             }
             let query = self.nav.query.to_lowercase();
             if structure {
-                if let (Some(d), Some(lang)) = (self.docs.get(self.active), self.language()) {
+                if let (Some(d), Some(lang)) =
+                    (self.tabs.docs.get(self.tabs.active), self.language())
+                {
                     for (line, source) in d.text.lines().enumerate() {
                         let mut words = source.split_whitespace();
                         if words
@@ -249,7 +255,7 @@ impl Ide {
                     }
                 }
             } else {
-                for path in &self.files {
+                for path in &self.workspace.files {
                     let name = path
                         .strip_prefix(self.root_path())
                         .unwrap_or(path)
@@ -315,7 +321,7 @@ impl Ide {
                     .nav
                     .action_snapshot
                     .iter()
-                    .eq(self.docs.iter().map(|d| &d.text))
+                    .eq(self.tabs.docs.iter().map(|d| &d.text))
                 {
                     self.preview_edit(&edit)
                 } else {
@@ -357,7 +363,7 @@ impl Ide {
             if submit {
                 if mode == "Symbol" {
                     self.ask("workspace/symbol")
-                } else if let Some(d) = self.docs.get(self.active) {
+                } else if let Some(d) = self.tabs.docs.get(self.tabs.active) {
                     let mut parts = self.nav.query.trim().split(':');
                     let line = parts.next().and_then(|s| s.parse::<usize>().ok());
                     let col = parts.next().unwrap_or("1").parse::<usize>().ok();

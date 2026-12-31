@@ -110,15 +110,19 @@ impl Matches {
 }
 impl Ide {
     pub fn match_counter(&mut self) -> String {
-        let Some(d) = self.docs.get(self.active) else {
+        let Some(d) = self.tabs.docs.get(self.tabs.active) else {
             return String::new();
         };
-        self.matches
-            .update(&self.search, self.regex, self.case, &d.text);
-        if let Some(error) = &self.matches.error {
+        self.search.matches.update(
+            &self.search.query,
+            self.search.regex,
+            self.search.case,
+            &d.text,
+        );
+        if let Some(error) = &self.search.matches.error {
             return error.clone();
         }
-        let ranges = &self.matches.ranges;
+        let ranges = &self.search.matches.ranges;
         let cursor = d.jump.unwrap_or(d.cursor);
         let n = ranges.partition_point(|m| m.start <= cursor);
         if n > 0 && (ranges[n - 1].contains(&cursor) || ranges[n - 1].start == cursor) {
@@ -128,13 +132,17 @@ impl Ide {
         }
     }
     pub fn next_match(&mut self, previous: bool, include: bool) {
-        let Some(d) = self.docs.get_mut(self.active) else {
+        let Some(d) = self.tabs.docs.get_mut(self.tabs.active) else {
             return;
         };
-        self.matches.hidden = false;
-        self.matches
-            .update(&self.search, self.regex, self.case, &d.text);
-        let ranges = &self.matches.ranges;
+        self.search.matches.hidden = false;
+        self.search.matches.update(
+            &self.search.query,
+            self.search.regex,
+            self.search.case,
+            &d.text,
+        );
+        let ranges = &self.search.matches.ranges;
         if ranges.is_empty() {
             return;
         }
@@ -149,17 +157,17 @@ impl Ide {
                 % ranges.len()
         };
         d.jump = Some(ranges[index].start);
-        self.focus_edit = true;
+        self.tabs.focus = true;
     }
 
     pub fn find(&mut self, project: bool, replace: bool) {
-        self.matches.hidden = false;
-        self.search_results.clear();
-        self.preview.clear();
-        if self.search.is_empty() {
+        self.search.matches.hidden = false;
+        self.search.results.clear();
+        self.edits.preview.clear();
+        if self.search.query.is_empty() {
             return;
         }
-        let re = match pattern(&self.search, self.regex, self.case) {
+        let re = match pattern(&self.search.query, self.search.regex, self.search.case) {
             Ok(r) => r,
             Err(e) => {
                 self.status = e.to_string();
@@ -179,16 +187,21 @@ impl Ide {
                 let rel = |p: &Path| transport::unix(p.strip_prefix(self.root_path()).unwrap_or(p));
                 s.request(json!([
                     "search",
-                    self.search,
-                    self.regex,
-                    self.case,
+                    self.search.query,
+                    self.search.regex,
+                    self.search.case,
                     self.project.scope.as_deref().map(rel),
-                    self.docs.iter().map(|d| rel(&d.path)).collect::<Vec<_>>()
+                    self.tabs
+                        .docs
+                        .iter()
+                        .map(|d| rel(&d.path))
+                        .collect::<Vec<_>>()
                 ]));
             }
         }
         let paths = if project {
-            self.files
+            self.workspace
+                .files
                 .iter()
                 .filter(|p| {
                     self.project
@@ -199,18 +212,19 @@ impl Ide {
                 .cloned()
                 .collect()
         } else {
-            self.docs
-                .get(self.active)
+            self.tabs
+                .docs
+                .get(self.tabs.active)
                 .map(|d| vec![d.path.clone()])
                 .unwrap_or_default()
         };
         if !replace {
-            self.panel = PanelTab::Search;
-            self.bottom = true;
+            self.layout.panel = PanelTab::Search;
+            self.layout.bottom = true;
         }
         'files: for p in paths {
             let owned;
-            let d = if let Some(d) = self.docs.iter().find(|d| d.path == p) {
+            let d = if let Some(d) = self.tabs.docs.iter().find(|d| d.path == p) {
                 d
             } else {
                 if self.remote.session.is_some() {
@@ -224,13 +238,15 @@ impl Ide {
                 continue;
             }
             if replace {
-                let new = if self.regex {
-                    re.replace_all(&d.text, self.replace.as_str())
+                let new = if self.search.regex {
+                    re.replace_all(&d.text, self.search.replace.as_str())
                 } else {
-                    re.replace_all(&d.text, regex::NoExpand(&self.replace))
+                    re.replace_all(&d.text, regex::NoExpand(&self.search.replace))
                 };
                 if new != d.text {
-                    self.preview.push((p, d.text.clone(), new.into_owned()))
+                    self.edits
+                        .preview
+                        .push((p, d.text.clone(), new.into_owned()))
                 }
             } else {
                 let (mut line, mut start, mut prev, mut column) = (0, 0, 0, 0);
@@ -249,20 +265,31 @@ impl Ide {
                         .take_while(|c| *c != '\n')
                         .take(160)
                         .collect();
-                    self.search_results.push((p.clone(), line, column, label));
-                    if self.search_results.len() >= 1000 {
+                    self.search.results.push((p.clone(), line, column, label));
+                    if self.search.results.len() >= 1000 {
                         break 'files;
                     }
                 }
             }
         }
-        for (p, _, _) in self.preview.clone() {
+        for (p, _, _) in self.edits.preview.clone() {
             self.ensure(&p);
         }
         self.status = format!(
             "{} matches · {} files to change",
-            self.search_results.len(),
-            self.preview.len()
+            self.search.results.len(),
+            self.edits.preview.len()
         );
     }
+}
+
+#[derive(Default)]
+pub(crate) struct Search {
+    pub matches: search::Matches,
+    pub query: String,
+    pub replace: String,
+    pub results: Vec<Location>,
+    pub focus: bool,
+    pub case: bool,
+    pub regex: bool,
 }

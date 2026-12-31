@@ -303,7 +303,7 @@ fn reveal(path: &Path) -> io::Result<()> {
 impl Ide {
     fn project_folder<'a>(&self, p: &'a Path) -> &'a Path {
         if self.remote.session.is_some() {
-            if self.files.iter().any(|f| f == p) {
+            if self.workspace.files.iter().any(|f| f == p) {
                 p.parent().unwrap_or(p)
             } else {
                 p
@@ -318,10 +318,10 @@ impl Ide {
             return;
         }
         let root = self.root_path().to_path_buf();
-        self.files = scan(&root, &mut self.project.empty);
+        self.workspace.files = scan(&root, &mut self.project.empty);
     }
     fn open_item(&mut self, path: &Path) {
-        if let Some(i) = self.docs.iter().position(|d| d.path == path) {
+        if let Some(i) = self.tabs.docs.iter().position(|d| d.path == path) {
             self.activate_tab(i)
         } else {
             self.open(path.to_owned(), 0)
@@ -362,9 +362,9 @@ impl Ide {
                 "The project root cannot be moved, copied or removed",
             ));
         }
-        if !self.trusted && matches!(action, Terminal | Run | Cargo(_) | History | Diff) {
+        if !self.workspace.trusted && matches!(action, Terminal | Run | Cargo(_) | History | Diff) {
             self.project.after_trust = Some((path, action));
-            self.confirm = true;
+            self.workspace.confirm = true;
             return Ok(());
         }
         let relative = path.strip_prefix(self.root_path()).unwrap();
@@ -378,7 +378,7 @@ impl Ide {
                     self.project.scope = None;
                     self.open_item(&path)
                 }
-                self.focus_edit = false;
+                self.tabs.focus = false;
                 self.show_find()
             }
             Relative | Absolute => {
@@ -430,7 +430,7 @@ impl Ide {
                     .ancestors()
                     .take_while(|p| p.starts_with(self.root_path()))
                     .map(|p| p.join("Cargo.toml"))
-                    .find(|p| self.files.contains(p))
+                    .find(|p| self.workspace.files.contains(p))
                     .ok_or_else(|| {
                         io::Error::other("No Cargo.toml in this directory or its parents")
                     })?;
@@ -456,12 +456,16 @@ impl Ide {
                 self.start_task(args, true);
             }
             Run => {
-                if self.remote.session.is_some() && !self.docs.iter().any(|d| d.path == path) {
+                if self.remote.session.is_some() && !self.tabs.docs.iter().any(|d| d.path == path) {
                     self.remote_read(&path, 0, 0, "run");
                     return Ok(());
                 }
                 self.open_item(&path);
-                if self.docs.get(self.active).is_some_and(|d| d.path == path)
+                if self
+                    .tabs
+                    .docs
+                    .get(self.tabs.active)
+                    .is_some_and(|d| d.path == path)
                     && self.language().is_some_and(|l| l.language == "python")
                 {
                     self.plugin_command(0)
@@ -524,17 +528,18 @@ impl Ide {
                     }
                 }
             };
-            for doc in &mut self.docs {
+            for doc in &mut self.tabs.docs {
                 if doc.path.starts_with(source) {
                     update(&mut doc.path);
                     doc.jump = Some(doc.cursor);
                 }
             }
             for (p, _) in self
+                .tabs
                 .history
                 .iter_mut()
-                .chain(&mut self.forward)
-                .chain(&mut self.closed_tabs)
+                .chain(&mut self.tabs.forward)
+                .chain(&mut self.tabs.closed_tabs)
             {
                 update(p)
             }
@@ -547,6 +552,7 @@ impl Ide {
             self.invalidate_paths();
         } else {
             if self
+                .tabs
                 .docs
                 .iter()
                 .any(|d| d.path.starts_with(source) && d.dirty())
@@ -565,17 +571,17 @@ impl Ide {
         Ok(())
     }
     fn invalidate_paths(&mut self) {
-        self.hits.clear();
-        self.search_results.clear();
-        self.build_links.clear();
-        self.preview.clear();
-        self.undo.clear();
-        self.pending = None;
-        self.completions = None;
+        self.language.hits.clear();
+        self.search.results.clear();
+        self.runner.build_links.clear();
+        self.edits.preview.clear();
+        self.edits.undo.clear();
+        self.language.pending = None;
+        self.language.completions = None;
         self.nav = Default::default();
-        self.metadata = Value::Null;
-        self.last.clear();
-        self.idle_server = None;
+        self.runner.metadata = Value::Null;
+        self.runner.last.clear();
+        self.language.idle_server = None;
     }
 
     fn execute_dialog(&mut self, d: &Dialog) -> io::Result<()> {
@@ -665,6 +671,7 @@ impl Ide {
             Trash => {
                 if p == self.root_path()
                     || self
+                        .tabs
                         .docs
                         .iter()
                         .any(|doc| doc.path.starts_with(p) && doc.dirty())
@@ -672,16 +679,19 @@ impl Ide {
                     return Err(io::Error::other("Save changed files before removing them"));
                 }
                 trash::delete(p).map_err(io::Error::other)?;
-                let current = self.docs.get(self.active).map(|d| d.path.clone());
-                self.docs.retain(|d| !d.path.starts_with(p));
-                self.active = self
+                let current = self.tabs.docs.get(self.tabs.active).map(|d| d.path.clone());
+                self.tabs.docs.retain(|d| !d.path.starts_with(p));
+                self.tabs.active = self
+                    .tabs
                     .docs
                     .iter()
                     .position(|d| Some(&d.path) == current.as_ref())
-                    .unwrap_or_else(|| self.active.min(self.docs.len().saturating_sub(1)));
-                self.history.retain(|(f, _)| !f.starts_with(p));
-                self.forward.retain(|(f, _)| !f.starts_with(p));
-                self.closed_tabs.retain(|(f, _)| !f.starts_with(p));
+                    .unwrap_or_else(|| {
+                        self.tabs.active.min(self.tabs.docs.len().saturating_sub(1))
+                    });
+                self.tabs.history.retain(|(f, _)| !f.starts_with(p));
+                self.tabs.forward.retain(|(f, _)| !f.starts_with(p));
+                self.tabs.closed_tabs.retain(|(f, _)| !f.starts_with(p));
                 self.project.clipboard = None;
                 self.project.scope = None;
                 self.invalidate_paths();

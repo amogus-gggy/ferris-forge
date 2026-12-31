@@ -1,5 +1,38 @@
 use super::*;
 use std::io::Write;
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PanelTab {
+    Output,
+    Search,
+    Locations,
+    Docs,
+    Terminal,
+}
+
+pub(crate) struct LayoutState {
+    pub side: usize,
+    pub cargo_open: bool,
+    pub bottom: bool,
+    pub panel: PanelTab,
+    pub tree: bool,
+    pub zoom: f32,
+    pub light: bool,
+}
+
+impl LayoutState {
+    pub fn from_saved(saved: &Value) -> Self {
+        Self {
+            side: 0,
+            cargo_open: saved["cargo"].as_bool().unwrap_or(true),
+            bottom: false,
+            panel: PanelTab::Output,
+            tree: saved["tree"].as_bool().unwrap_or(true),
+            zoom: saved["zoom"].as_f64().unwrap_or(14.) as f32,
+            light: saved["light"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
 const ORANGE: Color32 = chrome::rgb(0xe59964);
 impl Drop for Ide {
     fn drop(&mut self) {
@@ -17,14 +50,14 @@ impl eframe::App for Ide {
 }
 impl Ide {
     fn refresh_docs(&mut self, root: &Path, changed: Option<&[PathBuf]>) {
-        for i in 0..self.docs.len() {
-            let path = self.docs[i].path.clone();
+        for i in 0..self.tabs.docs.len() {
+            let path = self.tabs.docs[i].path.clone();
             if changed.is_some_and(|paths| !paths.contains(&path)) {
                 continue;
             }
             if let Ok(mut fresh) = Doc::load(&path) {
                 fresh.readonly |= !path.starts_with(root);
-                let d = &mut self.docs[i];
+                let d = &mut self.tabs.docs[i];
                 if d.raw != fresh.raw {
                     if d.dirty() || !self.settings.values.auto_reload {
                         d.conflict = true
@@ -38,123 +71,38 @@ impl Ide {
         }
     }
     pub(crate) fn poll(&mut self) {
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.workspace.root.clone() else {
             return;
         };
-        let events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        let events = self
+            .workspace
+            .watcher
+            .as_mut()
+            .map(|w| w.drain())
+            .unwrap_or_default();
         if !events.is_empty() {
-            if let Some(w) = self.watcher.as_mut() {
+            if let Some(w) = self.workspace.watcher.as_mut() {
                 w.sync(&root);
             }
             self.refresh_project();
             self.refresh_docs(&root, Some(&events));
         }
-        if self.remote.session.is_none() && self.tick.elapsed() > Duration::from_secs(2) {
-            self.tick = Instant::now();
-            self.branch = self.plugins.git().and_then(|_| read_branch(&root));
+        if self.remote.session.is_none() && self.workspace.tick.elapsed() > Duration::from_secs(2) {
+            self.workspace.tick = Instant::now();
+            self.workspace.branch = self.plugins.git().and_then(|_| read_branch(&root));
             // Fall back to polling only when no platform watcher is available.
-            if self.watcher.is_none() {
+            if self.workspace.watcher.is_none() {
                 self.refresh_docs(&root, None);
             }
             self.persist();
         }
-        if let Some(s) = self.server.as_mut() {
-            if self.ready && s.synced.elapsed() >= Duration::from_millis(450) {
-                if let Err(e) = s.sync(&self.docs) {
-                    self.status = e.to_string()
-                }
-            }
-        }
-        while let Some(s) = &mut self.server {
-            match s.rx.try_recv() {
-                Ok(m) => {
-                    if let Err(e) = s.handle(&m) {
-                        self.status = e.to_string();
-                        self.server = None;
-                        self.ready = false;
-                        break;
-                    }
-                    self.response(m)
-                }
-                Err(TryRecvError::Disconnected) => {
-                    self.status = format!(
-                        "{} server exited · check installation and restart",
-                        self.analyzer
-                    );
-                    self.server = None;
-                    self.ready = false;
-                    break;
-                }
-                _ => break,
-            }
-        }
-        if let Some(task) = &mut self.task {
-            for _ in 0..500 {
-                match task.rx.try_recv() {
-                    Ok(line) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                            if v["packages"].is_array() {
-                                self.metadata = v;
-                                self.target = 0;
-                                self.log.push_str("Loaded workspace targets\n");
-                                continue;
-                            }
-                            if let Some(msg) = v["message"]["rendered"].as_str() {
-                                self.log.push_str(msg);
-                                for span in v["message"]["spans"].as_array().into_iter().flatten() {
-                                    if let Some(file) = span["file_name"].as_str() {
-                                        self.build_links.push((
-                                            root.join(file),
-                                            span["line_start"]
-                                                .as_u64()
-                                                .unwrap_or(1)
-                                                .saturating_sub(1)
-                                                as usize,
-                                            0,
-                                            v["message"]["message"].as_str().unwrap_or("").into(),
-                                        ))
-                                    }
-                                }
-                                continue;
-                            }
-                        }
-                        self.log.push_str(&line);
-                        self.log.push('\n')
-                    }
-                    Err(TryRecvError::Disconnected) => {
-                        if let Ok(Some(code)) = task.child.try_wait() {
-                            if !code.success()
-                                && self.last.get(1).is_some_and(|arg| arg == "metadata")
-                                && self.panel == PanelTab::Output
-                            {
-                                self.bottom = true;
-                            }
-                            let status = if task.stopped {
-                                "Stopped"
-                            } else if !code.success() {
-                                "Failed"
-                            } else if self.log.contains("running 0 tests")
-                                && !self.log.contains("test ...")
-                                && self.last.iter().any(|s| s == "--exact")
-                            {
-                                "No matching test"
-                            } else {
-                                "Finished"
-                            };
-                            self.status =
-                                format!("{status} · {:.2}s", task.start.elapsed().as_secs_f32());
-                            self.task = None;
-                        }
-                        break;
-                    }
-                    _ => break,
-                }
-            }
-        }
+        self.poll_language();
+        self.poll_task(&root);
     }
     pub(super) fn draw(&mut self, ctx: &Context) {
-        if std::mem::take(&mut self.close_requested) && self.checkpoint() {
+        if std::mem::take(&mut self.session.close_requested) && self.checkpoint() {
             let dir = self
+                .session
                 .recent_path
                 .parent()
                 .map(Path::to_path_buf)
@@ -165,8 +113,8 @@ impl Ide {
             *self = start;
         }
         self.plugins.poll_loads(ctx);
-        if self.root.is_none() {
-            chrome::theme(ctx, self.light);
+        if self.workspace.root.is_none() {
+            chrome::theme(ctx, self.layout.light);
             self.start_screen(ctx);
             return;
         }
@@ -185,17 +133,17 @@ impl Ide {
             self.settings.capture(ctx)
         }
         ctx.request_repaint_after(Duration::from_millis(
-            if (self.bottom && self.panel == PanelTab::Terminal)
-                || self.task.is_some()
-                || self.pending.is_some()
+            if (self.layout.bottom && self.layout.panel == PanelTab::Terminal)
+                || self.runner.task.is_some()
+                || self.language.pending.is_some()
             {
                 60
             } else {
                 500
             },
         ));
-        chrome::theme(ctx, self.light);
-        if let Some(prompt) = &self.close_prompt {
+        chrome::theme(ctx, self.layout.light);
+        if let Some(prompt) = &self.session.close_prompt {
             let target = prompt.target;
             if self.dirty_paths().is_empty() {
                 self.finish_close(ctx, target);
@@ -204,14 +152,15 @@ impl Ide {
             }
             return;
         }
-        let shell_focused = self.bottom
-            && self.panel == PanelTab::Terminal
+        let shell_focused = self.layout.bottom
+            && self.layout.panel == PanelTab::Terminal
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let pressed = if !modal && !self.remote.open && !self.confirm && !self.project.busy() {
-            self.settings.values.take(ctx, shell_focused)
-        } else {
-            None
-        };
+        let pressed =
+            if !modal && !self.remote.open && !self.workspace.confirm && !self.project.busy() {
+                self.settings.values.take(ctx, shell_focused)
+            } else {
+                None
+            };
         let hot = |id: &str| pressed == Some(id);
         if hot("Ctrl+Alt+S") {
             self.settings.begin(0)
@@ -220,8 +169,8 @@ impl Ide {
             self.toggle_terminal()
         }
         if hot("Shift+F6") {
-            self.rename_open = true;
-            self.focus_edit = false;
+            self.language.rename_open = true;
+            self.tabs.focus = false;
             ctx.memory_mut(|m| m.stop_text_input());
         }
         if self.plugins.git().is_some() && hot("Alt+9") {
@@ -233,7 +182,7 @@ impl Ide {
         }
         if self.plugins.git().is_some() && hot("Ctrl+Shift+K") {
             self.open_git(2);
-            if self.trusted {
+            if self.workspace.trusted {
                 self.git.confirm_push();
             }
         }
@@ -242,16 +191,16 @@ impl Ide {
         } else if hot("Ctrl+O") {
             self.pick_file()
         }
-        let count = self.docs.len();
+        let count = self.tabs.docs.len();
         if count > 1 {
             if hot("Ctrl+Shift+Tab") {
-                self.activate_tab((self.active + count - 1) % count)
+                self.activate_tab((self.tabs.active + count - 1) % count)
             } else if hot("Ctrl+Tab") {
-                self.activate_tab((self.active + 1) % count)
+                self.activate_tab((self.tabs.active + 1) % count)
             }
         }
-        if hot("Ctrl+W") && !self.docs.is_empty() {
-            self.close_tab(self.active)
+        if hot("Ctrl+W") && !self.tabs.docs.is_empty() {
+            self.close_tab(self.tabs.active)
         }
         if hot("Ctrl+Shift+T") {
             self.reopen_tab()
@@ -293,9 +242,9 @@ impl Ide {
         if hot("Alt+F7") {
             self.ask("references")
         }
-        if self.side == 2 && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.matches.hidden = true;
-            self.focus_edit = true;
+        if self.layout.side == 2 && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.search.matches.hidden = true;
+            self.tabs.focus = true;
         }
         if hot("Shift+F3") {
             self.next_match(true, false)
@@ -317,14 +266,14 @@ impl Ide {
             self.ask("peek")
         }
         if hot("Ctrl+F") {
-            self.matches.hidden = false;
-            self.tree = true;
-            self.side = 2;
-            self.focus_find = true
+            self.search.matches.hidden = false;
+            self.layout.tree = true;
+            self.layout.side = 2;
+            self.search.focus = true
         }
         if hot("Alt+1") {
-            self.tree = !self.tree || self.side != 0;
-            self.side = 0;
+            self.layout.tree = !self.layout.tree || self.layout.side != 0;
+            self.layout.side = 0;
         }
         if hot("Ctrl+F9") {
             if self.tools().is_some_and(|l| l.commands.len() > 1) {
@@ -333,18 +282,18 @@ impl Ide {
                 self.show_plugins()
             }
         }
-        if hot("Shift+F10") && !self.last.is_empty() {
-            self.launch(self.last.clone())
+        if hot("Shift+F10") && !self.runner.last.is_empty() {
+            self.launch(self.runner.last.clone())
         }
         if hot("Ctrl+F2") {
-            if let Some(t) = &mut self.task {
+            if let Some(t) = &mut self.runner.task {
                 t.stop()
             }
         }
         self.chrome(ctx);
-        if !self.detached.is_empty() {
+        if !self.session.detached.is_empty() {
             TopBottomPanel::top("detached-drafts").show(ctx, |ui| {
-                let tab = &self.detached[0];
+                let tab = &self.session.detached[0];
                 let path = chrome::display_path(Path::new(tab["path"].as_str().unwrap()));
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Save draft as new file…").clicked() {
@@ -359,15 +308,15 @@ impl Ide {
                 });
             });
         }
-        if self.bottom {
+        if self.layout.bottom {
             self.bottom_panel(ctx)
         }
         self.panels(ctx);
-        if self.confirm {
+        if self.workspace.confirm {
             self.trust_dialog(ctx);
-            if !self.confirm {
+            if !self.workspace.confirm {
                 if let Some((path, action)) = self.project.after_trust.take() {
-                    if self.trusted {
+                    if self.workspace.trusted {
                         self.project_action(path, action, ctx)
                     }
                 }
@@ -380,22 +329,27 @@ impl Ide {
         }
         self.settings_window(ctx);
         if std::mem::take(&mut self.plugins.language_changed) {
-            self.idle_server = None;
+            self.language.idle_server = None;
             if self.plugins.last_task
-                || self.cargo().is_none() && self.last.first().is_some_and(|s| s == "cargo")
+                || self.cargo().is_none() && self.runner.last.first().is_some_and(|s| s == "cargo")
             {
-                self.last.clear();
+                self.runner.last.clear();
                 self.plugins.last_task = false;
             }
-            if self.trusted
+            if self.workspace.trusted
                 && self.cargo().is_some()
-                && self.metadata.is_null()
-                && self.task.is_none()
-                && self.files.contains(&self.root_path().join("Cargo.toml"))
+                && self.runner.metadata.is_null()
+                && self.runner.task.is_none()
+                && self
+                    .workspace
+                    .files
+                    .contains(&self.root_path().join("Cargo.toml"))
             {
                 self.exec("cargo metadata --no-deps --format-version 1");
             }
-            if self.trusted && (self.language().is_some() || self.analyzer != self.service_name()) {
+            if self.workspace.trusted
+                && (self.language().is_some() || self.language.analyzer != self.service_name())
+            {
                 self.analyze()
             }
         }
@@ -403,7 +357,7 @@ impl Ide {
             return;
         }
         self.navigation_window(ctx);
-        if let Some((path, old, items)) = &self.completions {
+        if let Some((path, old, items)) = &self.language.completions {
             let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
             Window::new("Completions").show(ctx, |ui| {
                 if ui.button("Dismiss").clicked() {
@@ -424,8 +378,9 @@ impl Ide {
                                 edits.extend(extra.iter().cloned())
                             }
                             if let Some(d) = self
+                                .tabs
                                 .docs
-                                .get_mut(self.active)
+                                .get_mut(self.tabs.active)
                                 .filter(|d| d.path == *path && d.text == *old && !d.readonly)
                             {
                                 if let Some(new) = edited(old, &Value::Array(edits)) {
@@ -433,7 +388,7 @@ impl Ide {
                                         new.chars().count() as isize - old.chars().count() as isize,
                                     ));
                                     d.text = new;
-                                    self.focus_edit = true;
+                                    self.tabs.focus = true;
                                 }
                             }
                             close = true;
@@ -442,15 +397,15 @@ impl Ide {
                 });
             });
             if close {
-                self.completions = None
+                self.language.completions = None
             }
         }
-        if !self.preview.is_empty() {
+        if !self.edits.preview.is_empty() {
             Window::new("Review changes")
                 .default_width(680.)
                 .show(ctx, |ui| {
                     ScrollArea::both().max_height(420.).show(ui, |ui| {
-                        for (p, old, new) in &self.preview {
+                        for (p, old, new) in &self.edits.preview {
                             ui.heading(
                                 p.strip_prefix(self.root_path())
                                     .unwrap_or(p)
@@ -483,7 +438,7 @@ impl Ide {
                             self.apply(false)
                         }
                         if ui.button("Cancel").clicked() {
-                            self.preview.clear()
+                            self.edits.preview.clear()
                         }
                     });
                 });
@@ -492,21 +447,21 @@ impl Ide {
 }
 impl Ide {
     pub fn editor(&mut self, ui: &mut Ui) {
-        if self.docs.is_empty() {
+        if self.tabs.docs.is_empty() {
             self.empty_editor(ui);
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.;
         self.tabs(ui);
-        if self.docs.is_empty() {
+        if self.tabs.docs.is_empty() {
             return;
         }
-        if self.rename_open {
-            let focus = !self.rename_open || ui.memory(|m| m.focused().is_none());
-            self.rename_open = true;
+        if self.language.rename_open {
+            let focus = !self.language.rename_open || ui.memory(|m| m.focused().is_none());
+            self.language.rename_open = true;
             ui.horizontal(|ui| {
                 let r = ui.add(
-                    TextEdit::singleline(&mut self.rename)
+                    TextEdit::singleline(&mut self.language.rename)
                         .id(Id::new("rename-field"))
                         .hint_text("New name"),
                 );
@@ -515,18 +470,20 @@ impl Ide {
                 }
                 if (ui.button("Rename…").clicked()
                     || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))))
-                    && !self.rename.is_empty()
+                    && !self.language.rename.is_empty()
                 {
                     self.ask("rename");
-                    self.rename_open = false
+                    self.language.rename_open = false
                 }
                 if ui.button("×").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    self.rename_open = false
+                    self.language.rename_open = false
                 }
             });
         }
-        let in_root = self.docs[self.active].path.starts_with(self.root_path());
-        let d = &mut self.docs[self.active];
+        let in_root = self.tabs.docs[self.tabs.active]
+            .path
+            .starts_with(self.root_path());
+        let d = &mut self.tabs.docs[self.tabs.active];
         if d.readonly {
             ui.colored_label(
                 ORANGE,
@@ -591,12 +548,12 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
     #[test]
     fn rebrand_restores_drafts_without_overwriting_either_session() {
         let (dir, mut old) = setup();
-        let root = old.root.clone().unwrap();
-        let legacy = old.state.clone();
+        let root = old.workspace.root.clone().unwrap();
+        let legacy = old.session.state.clone();
         let new = dir.path().join("ferris-forge").join("session.json");
-        old.docs[old.active].text.push_str("// unsaved");
-        old.zoom = 18.;
-        old.trusted = true;
+        old.tabs.docs[old.tabs.active].text.push_str("// unsaved");
+        old.layout.zoom = 18.;
+        old.workspace.trusted = true;
         drop(old);
         let original = fs::read(&legacy).unwrap();
         let open = || {
@@ -608,38 +565,42 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
             )
         };
         let mut migrated = open();
-        assert!(!migrated.trusted);
-        assert_eq!(migrated.zoom, 18.);
-        assert!(migrated.docs[migrated.active].text.ends_with("// unsaved"));
-        migrated.zoom = 16.;
+        assert!(!migrated.workspace.trusted);
+        assert_eq!(migrated.layout.zoom, 18.);
+        assert!(migrated.tabs.docs[migrated.tabs.active]
+            .text
+            .ends_with("// unsaved"));
+        migrated.layout.zoom = 16.;
         drop(migrated);
         assert_eq!(fs::read(&legacy).unwrap(), original);
-        assert_eq!(open().zoom, 16.);
+        assert_eq!(open().layout.zoom, 16.);
     }
     #[test]
     fn recovery_blocks_external_overwrite() {
         let (_dir, mut ide) = setup();
-        let path = ide.docs[ide.active].path.clone();
-        ide.docs[ide.active].text.push_str("// draft");
+        let path = ide.tabs.docs[ide.tabs.active].path.clone();
+        ide.tabs.docs[ide.tabs.active].text.push_str("// draft");
         ide.persist();
         fs::write(&path, "// changed externally").unwrap();
-        let root = ide.root.clone().unwrap();
-        let mut reopened = Ide::restore(root.clone(), root, ide.state.clone());
-        assert!(reopened.docs[reopened.active].text.ends_with("// draft"));
+        let root = ide.workspace.root.clone().unwrap();
+        let mut reopened = Ide::restore(root.clone(), root, ide.session.state.clone());
+        assert!(reopened.tabs.docs[reopened.tabs.active]
+            .text
+            .ends_with("// draft"));
         assert!(!reopened.save_all());
         assert_eq!(fs::read_to_string(path).unwrap(), "// changed externally");
     }
     #[test]
     fn detached_draft_survives_restarts_and_cannot_overwrite_a_file() {
         let (_dir, mut ide) = setup();
-        let root = ide.root.clone().unwrap();
-        let state = ide.state.clone();
-        let path = ide.docs[ide.active].path.clone();
-        ide.docs[ide.active].text = "draft".into();
+        let root = ide.workspace.root.clone().unwrap();
+        let state = ide.session.state.clone();
+        let path = ide.tabs.docs[ide.tabs.active].path.clone();
+        ide.tabs.docs[ide.tabs.active].text = "draft".into();
         drop(ide);
         fs::remove_file(&path).unwrap();
         let reopen = || Ide::restore(root.clone(), root.clone(), state.clone());
-        assert_eq!(reopen().detached[0]["draft"], "draft");
+        assert_eq!(reopen().session.detached[0]["draft"], "draft");
         fs::write(&path, [0xff]).unwrap();
         let mut ide = reopen();
         assert!(ide.save_detached(0, &path).is_err());
@@ -648,17 +609,17 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         ide.save_detached(0, &copy).unwrap();
         assert_eq!(fs::read_to_string(copy).unwrap(), "draft");
         drop(ide);
-        assert!(reopen().detached.is_empty());
+        assert!(reopen().session.detached.is_empty());
     }
     #[test]
     fn failed_checkpoint_keeps_the_project_open() {
         let (_dir, mut ide) = setup();
-        let root = ide.root.clone().unwrap();
-        ide.state = root.join("Cargo.toml/session.json");
-        ide.docs[ide.active].text.push_str("// unsaved");
+        let root = ide.workspace.root.clone().unwrap();
+        ide.session.state = root.join("Cargo.toml/session.json");
+        ide.tabs.docs[ide.tabs.active].text.push_str("// unsaved");
         ide.open_project(root.join("math"));
-        assert_eq!(ide.root.as_ref(), Some(&root));
-        assert!(ide.docs[ide.active].dirty());
+        assert_eq!(ide.workspace.root.as_ref(), Some(&root));
+        assert!(ide.tabs.docs[ide.tabs.active].dirty());
         assert!(ide.status.starts_with("Recovery write failed"));
     }
     #[test]
@@ -709,22 +670,22 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         let _ = frame(&mut ide, vec![]);
         let out = frame(&mut ide, vec![]);
         let manifest = position(&out, "Cargo.toml");
-        assert!(ide.docs[ide.active].path.ends_with("lib.rs"));
+        assert!(ide.tabs.docs[ide.tabs.active].path.ends_with("lib.rs"));
         click(&mut ide, pos2(48., 21.));
         let out = frame(&mut ide, vec![]);
         click(&mut ide, position(&out, "Find"));
-        assert_eq!(ide.side, 2);
+        assert_eq!(ide.layout.side, 2);
         assert!(!ctx.memory(|m| m.any_popup_open()));
         let _ = frame(&mut ide, vec![]);
         let out = frame(&mut ide, vec![]);
         let tab = position(&out, "Cargo.toml");
         assert!((tab.x - manifest.x).abs() < 1.);
         click(&mut ide, tab);
-        assert!(ide.docs[ide.active].path.ends_with("Cargo.toml"));
+        assert!(ide.tabs.docs[ide.tabs.active].path.ends_with("Cargo.toml"));
         ide.navigate(false);
-        assert!(ide.docs[ide.active].path.ends_with("lib.rs"));
+        assert!(ide.tabs.docs[ide.tabs.active].path.ends_with("lib.rs"));
         ide.navigate(true);
-        assert!(ide.docs[ide.active].path.ends_with("Cargo.toml"));
+        assert!(ide.tabs.docs[ide.tabs.active].path.ends_with("Cargo.toml"));
     }
     #[test]
     fn start_screen_lists_recents_and_reopens_and_closes_project() {
@@ -744,7 +705,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         )
         .unwrap();
         let mut ide = Ide::start(dir.path().to_path_buf());
-        assert!(ide.root.is_none());
+        assert!(ide.workspace.root.is_none());
         let ctx = Context::default();
         chrome::install_fonts(&ctx);
         let frame = |ide: &mut Ide, events| {
@@ -809,14 +770,14 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         );
         assert!((file_key.x - file.x).abs() < 1., "{file_key:?} {file:?}");
         click(&mut ide, position(&out, "demo"));
-        assert_eq!(ide.root.as_deref(), Some(canonical.as_path()));
-        assert!(ide.docs.iter().any(|d| d.path.ends_with("Cargo.toml")));
+        assert_eq!(ide.workspace.root.as_deref(), Some(canonical.as_path()));
+        assert!(ide.tabs.docs.iter().any(|d| d.path.ends_with("Cargo.toml")));
         ide.close_project();
         let _ = frame(&mut ide, vec![]);
-        assert!(ide.root.is_none());
+        assert!(ide.workspace.root.is_none());
         let out = frame(&mut ide, vec![]);
         let _ = position(&out, "demo");
-        assert_eq!(ide.recents, vec![canonical]);
+        assert_eq!(ide.session.recents, vec![canonical]);
     }
 
     #[test]
@@ -825,9 +786,9 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         let ctx = Context::default();
         chrome::install_fonts(&ctx);
         for (n, width) in [(0, 1920.), (2, 1280.), (3, 940.), (4, 680.), (0, 800.)] {
-            ide.side = n;
-            ide.light = n == 3;
-            ide.tree = width != 800.;
+            ide.layout.side = n;
+            ide.layout.light = n == 3;
+            ide.layout.tree = width != 800.;
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 820.))),
                 ..Default::default()
@@ -846,16 +807,16 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         ide.exec("cargo build");
         ide.analyze();
         ide.toggle_terminal();
-        assert!(ide.confirm && ide.terminal.is_none());
-        assert!(ide.task.is_none() && ide.server.is_none());
-        ide.search = "triple".into();
-        ide.replace = "new_name".into();
+        assert!(ide.workspace.confirm && ide.terminal.is_none());
+        assert!(ide.runner.task.is_none() && ide.language.server.is_none());
+        ide.search.query = "triple".into();
+        ide.search.replace = "new_name".into();
         ide.find(true, true);
-        assert_eq!(ide.preview.len(), 2);
+        assert_eq!(ide.edits.preview.len(), 2);
         ide.apply(false);
-        assert_eq!(ide.docs.iter().filter(|d| d.dirty()).count(), 2);
+        assert_eq!(ide.tabs.docs.iter().filter(|d| d.dirty()).count(), 2);
         ide.apply(true);
-        assert!(ide.docs.iter().all(|d| !d.dirty()));
+        assert!(ide.tabs.docs.iter().all(|d| !d.dirty()));
     }
     #[test]
     fn ctrl_click_uses_pointer_position_and_respects_trust() {
@@ -900,33 +861,38 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
                 ],
             );
         }
-        assert!(ide.confirm && ide.server.is_none());
-        assert_eq!(ide.docs[ide.active].cursor, 28);
+        assert!(ide.workspace.confirm && ide.language.server.is_none());
+        assert_eq!(ide.tabs.docs[ide.tabs.active].cursor, 28);
     }
     #[test]
     fn project_search_preserves_build_output_and_locations() {
         let (_dir, mut ide) = setup();
-        let hit = (ide.docs[ide.active].path.clone(), 1, 0, "error".into());
-        ide.build_links.push(hit.clone());
-        ide.hits.push(hit.clone());
-        ide.log = "build failed".into();
-        ide.search = "triple".into();
+        let hit = (
+            ide.tabs.docs[ide.tabs.active].path.clone(),
+            1,
+            0,
+            "error".into(),
+        );
+        ide.runner.build_links.push(hit.clone());
+        ide.language.hits.push(hit.clone());
+        ide.runner.log = "build failed".into();
+        ide.search.query = "triple".into();
         ide.find(true, false);
-        assert!(ide.panel == PanelTab::Search);
-        assert_eq!(ide.search_results.len(), 2);
-        assert_eq!(ide.log, "build failed");
-        assert_eq!(ide.build_links, [hit.clone()]);
-        assert_eq!(ide.hits, [hit]);
+        assert!(ide.layout.panel == PanelTab::Search);
+        assert_eq!(ide.search.results.len(), 2);
+        assert_eq!(ide.runner.log, "build failed");
+        assert_eq!(ide.runner.build_links, std::slice::from_ref(&hit));
+        assert_eq!(ide.language.hits, [hit]);
     }
     #[test]
     fn find_marks_unicode_and_navigates_each_match() {
         let (_dir, mut ide) = setup();
-        let d = &mut ide.docs[ide.active];
+        let d = &mut ide.tabs.docs[ide.tabs.active];
         d.text = "🦀 test Test\ntest".into();
         d.jump = None;
-        ide.search = "test".into();
+        ide.search.query = "test".into();
         ide.find(false, false);
-        assert_eq!(ide.docs[ide.active].jump, Some(2));
+        assert_eq!(ide.tabs.docs[ide.tabs.active].jump, Some(2));
         assert_eq!(ide.match_counter(), "1 / 3");
         let ctx = Context::default();
         let _ = ctx.run(Default::default(), |ctx| {
@@ -934,6 +900,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         });
         let g = &ide.plugins.cache.as_ref().unwrap().4;
         let marks = ide
+            .search
             .matches
             .paint(&g.rows, 0, Pos2::ZERO, Rect::EVERYTHING, 2);
         assert_eq!(marks.len(), 3);
@@ -941,31 +908,37 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         let Shape::Rect(b) = &marks[1] else { panic!() };
         assert_ne!(a.fill, b.fill);
         ide.next_match(false, false);
-        assert_eq!(ide.docs[ide.active].jump, Some(7));
+        assert_eq!(ide.tabs.docs[ide.tabs.active].jump, Some(7));
         ide.next_match(true, false);
         ide.next_match(true, false);
-        assert_eq!(ide.docs[ide.active].jump, Some(12));
+        assert_eq!(ide.tabs.docs[ide.tabs.active].jump, Some(12));
         ide.find(true, false);
         assert_eq!(
-            ide.search_results
+            ide.search
+                .results
                 .iter()
-                .filter(|h| h.0 == ide.docs[ide.active].path)
+                .filter(|h| h.0 == ide.tabs.docs[ide.tabs.active].path)
                 .map(|h| h.2)
                 .collect::<Vec<_>>(),
             [3, 8, 0]
         );
-        ide.case = true;
-        ide.regex = true;
-        ide.search = "t.st".into();
+        ide.search.case = true;
+        ide.search.regex = true;
+        ide.search.query = "t.st".into();
         assert_eq!(ide.match_counter(), "2 / 2");
-        ide.search = "[".into();
+        ide.search.query = "[".into();
         assert!(ide.match_counter().contains("error"));
     }
     fn wait(ide: &mut Ide, done: impl Fn(&Ide) -> bool) {
         let start = Instant::now();
         while !done(ide) {
             ide.poll();
-            assert!(start.elapsed().as_secs() < 60, "{} {}", ide.status, ide.log);
+            assert!(
+                start.elapsed().as_secs() < 60,
+                "{} {}",
+                ide.status,
+                ide.runner.log
+            );
             std::thread::sleep(Duration::from_millis(50))
         }
     }
@@ -974,103 +947,116 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
     fn cross_crate() {
         let (_dir, mut ide) = setup();
         let _plugins = plugins::test_rust(&mut ide);
-        ide.trusted = true;
+        ide.workspace.trusted = true;
         ide.analyze();
-        wait(&mut ide, |i| i.ready);
+        wait(&mut ide, |i| i.language.ready);
         let start = Instant::now();
         loop {
-            ide.docs[ide.active].cursor = 28;
+            ide.tabs.docs[ide.tabs.active].cursor = 28;
             ide.ask("definition");
-            wait(&mut ide, |i| i.pending.is_none());
-            if ide.docs[ide.active].path.ends_with("math/src/lib.rs") {
+            wait(&mut ide, |i| i.language.pending.is_none());
+            if ide.tabs.docs[ide.tabs.active]
+                .path
+                .ends_with("math/src/lib.rs")
+            {
                 break;
             }
             assert!(
                 start.elapsed().as_secs() < 45,
                 "{} {:?}",
                 ide.status,
-                ide.hits
+                ide.language.hits
             );
             std::thread::sleep(Duration::from_millis(300))
         }
         assert_eq!(
-            ide.docs[ide.active].cursor, 7,
+            ide.tabs.docs[ide.tabs.active].cursor, 7,
             "definition must land on the function name"
         );
         ide.navigate(false);
-        assert!(ide.docs[ide.active].path.ends_with("app/src/lib.rs"));
+        assert!(ide.tabs.docs[ide.tabs.active]
+            .path
+            .ends_with("app/src/lib.rs"));
         ide.ask("peek");
-        wait(&mut ide, |i| i.pending.is_none());
+        wait(&mut ide, |i| i.language.pending.is_none());
         assert!(ide
             .nav
             .preview_text()
             .is_some_and(|s| s.contains("fn triple")));
-        assert!(ide.docs[ide.active].path.ends_with("app/src/lib.rs"));
+        assert!(ide.tabs.docs[ide.tabs.active]
+            .path
+            .ends_with("app/src/lib.rs"));
         ide.navigate(true);
         ide.ask("references");
-        wait(&mut ide, |i| i.pending.is_none());
+        wait(&mut ide, |i| i.language.pending.is_none());
         assert!(ide
+            .language
             .hits
             .iter()
             .any(|h| h.0.ends_with("app/src/lib.rs") && h.2 > 0));
         ide.ask("callers");
-        wait(&mut ide, |i| i.pending.is_none());
+        wait(&mut ide, |i| i.language.pending.is_none());
         assert!(
-            ide.hits
+            ide.language
+                .hits
                 .iter()
                 .any(|h| h.0.ends_with("app/src/lib.rs") && h.2 == 7),
             "{} {:?}",
             ide.status,
-            ide.hits
+            ide.language.hits
         );
         ide.nav.query = "triple".into();
         ide.ask("workspace/symbol");
-        wait(&mut ide, |i| i.pending.is_none());
+        wait(&mut ide, |i| i.language.pending.is_none());
         assert!(
-            ide.hits.iter().any(|h| h.0.ends_with("math/src/lib.rs")),
+            ide.language
+                .hits
+                .iter()
+                .any(|h| h.0.ends_with("math/src/lib.rs")),
             "{} {:?}",
             ide.status,
-            ide.hits
+            ide.language.hits
         );
-        ide.docs[ide.active].cursor = ide.docs[ide.active].text.find('*').unwrap();
+        ide.tabs.docs[ide.tabs.active].cursor =
+            ide.tabs.docs[ide.tabs.active].text.find('*').unwrap();
         ide.ask("codeAction");
-        wait(&mut ide, |i| i.pending.is_none());
+        wait(&mut ide, |i| i.language.pending.is_none());
         assert!(!ide.nav.actions.is_empty(), "{}", ide.status);
         let first = ide.nav.actions.remove(0);
         ide.preview_edit(&first["edit"]);
         assert!(
-            !ide.preview.is_empty(),
+            !ide.edits.preview.is_empty(),
             "{} {:?}",
             ide.status,
             first["title"]
         );
-        ide.preview.clear();
-        ide.docs[ide.active].cursor = 9;
-        ide.rename = "three_times".into();
+        ide.edits.preview.clear();
+        ide.tabs.docs[ide.tabs.active].cursor = 9;
+        ide.language.rename = "three_times".into();
         ide.ask("rename");
-        wait(&mut ide, |i| i.pending.is_none());
-        assert_eq!(ide.preview.len(), 2, "{}", ide.status);
+        wait(&mut ide, |i| i.language.pending.is_none());
+        assert_eq!(ide.edits.preview.len(), 2, "{}", ide.status);
         ide.apply(false);
         assert!(ide.save_all());
         ide.exec("cargo metadata --no-deps --format-version 1");
-        wait(&mut ide, |i| i.task.is_none());
-        let t = run::targets(&ide.metadata)
+        wait(&mut ide, |i| i.runner.task.is_none());
+        let t = run::targets(&ide.runner.metadata)
             .into_iter()
             .find(|t| t.0 == "app")
-            .expect(&ide.log);
+            .expect(&ide.runner.log);
         ide.exec("cargo build --message-format=json");
-        wait(&mut ide, |i| i.task.is_none());
-        assert!(ide.status.starts_with("Finished"), "{}", ide.log);
+        wait(&mut ide, |i| i.runner.task.is_none());
+        assert!(ide.status.starts_with("Finished"), "{}", ide.runner.log);
         ide.launch(run::args(&t, Some("selected")));
         for i in 0..2 {
             if i == 1 {
-                ide.launch(ide.last.clone())
+                ide.launch(ide.runner.last.clone())
             }
-            wait(&mut ide, |i| i.task.is_none());
+            wait(&mut ide, |i| i.runner.task.is_none());
             assert!(
-                ide.log.contains("1 passed") && ide.log.contains("1 filtered out"),
+                ide.runner.log.contains("1 passed") && ide.runner.log.contains("1 filtered out"),
                 "{}",
-                ide.log
+                ide.runner.log
             )
         }
     }
@@ -1085,7 +1071,7 @@ impl Ide {
         use chrome::{display_path, heading, muted, text_at, tone};
         use icons::{draw, Icon};
 
-        if self.root.is_some() {
+        if self.workspace.root.is_some() {
             return;
         }
         match (!self.remote.open)
@@ -1103,7 +1089,7 @@ impl Ide {
             _ => {}
         }
 
-        let bg = if self.light {
+        let bg = if self.layout.light {
             chrome::rgb(0xf7f8fa)
         } else {
             chrome::rgb(0x1b1c1e)
@@ -1141,7 +1127,7 @@ impl Ide {
                 });
         }
 
-        let recents = self.recents.clone();
+        let recents = self.session.recents.clone();
         let status = self.status.clone();
         let folder_key = self.settings.values.key("Ctrl+Shift+O").to_owned();
         let file_key = self.settings.values.key("Ctrl+O").to_owned();
@@ -1347,7 +1333,7 @@ impl Ide {
                         (PanelTab::Docs, "Docs"),
                         (PanelTab::Terminal, "Terminal"),
                     ] {
-                        let active = self.panel == tab;
+                        let active = self.layout.panel == tab;
                         let text = RichText::new(title).font(heading()).color(if active {
                             ui.visuals().text_color()
                         } else {
@@ -1368,13 +1354,13 @@ impl Ide {
                             if tab == PanelTab::Terminal {
                                 self.toggle_terminal()
                             } else {
-                                self.panel = tab
+                                self.layout.panel = tab
                             }
                         }
                     }
                     ui.add_space(8.);
                     let width = (ui.available_width() - 110.).max(1.);
-                    let text = if self.panel == PanelTab::Terminal {
+                    let text = if self.layout.panel == PanelTab::Terminal {
                         if transport::active() {
                             "Remote shell".to_string()
                         } else if cfg!(windows) {
@@ -1383,10 +1369,12 @@ impl Ide {
                             std::env::var("SHELL").unwrap_or_else(|_| "sh".into())
                         }
                     } else {
-                        match self.panel {
-                            PanelTab::Output => self.last.join(" "),
-                            PanelTab::Search => format!("{} matches", self.search_results.len()),
-                            PanelTab::Locations => format!("{} locations", self.hits.len()),
+                        match self.layout.panel {
+                            PanelTab::Output => self.runner.last.join(" "),
+                            PanelTab::Search => format!("{} matches", self.search.results.len()),
+                            PanelTab::Locations => {
+                                format!("{} locations", self.language.hits.len())
+                            }
                             _ => String::new(),
                         }
                     };
@@ -1397,15 +1385,15 @@ impl Ide {
                     .on_hover_text(text);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if tool(ui, Icon::Hide, "Hide panel", false).clicked() {
-                            self.bottom = false
+                            self.layout.bottom = false
                         }
-                        if self.panel == PanelTab::Terminal {
+                        if self.layout.panel == PanelTab::Terminal {
                             self.shell_tools(ui)
-                        } else if self.panel == PanelTab::Output {
+                        } else if self.layout.panel == PanelTab::Output {
                             if tool(ui, Icon::Copy, "Copy output", false).clicked() {
-                                ui.output_mut(|o| o.copied_text = self.log.clone())
+                                ui.output_mut(|o| o.copied_text = self.runner.log.clone())
                             }
-                            if let Some(t) = &mut self.task {
+                            if let Some(t) = &mut self.runner.task {
                                 if tool(
                                     ui,
                                     Icon::Stop,
@@ -1416,7 +1404,7 @@ impl Ide {
                                 {
                                     t.stop()
                                 }
-                            } else if !self.last.is_empty()
+                            } else if !self.runner.last.is_empty()
                                 && tool(
                                     ui,
                                     Icon::Refresh,
@@ -1425,7 +1413,7 @@ impl Ide {
                                 )
                                 .clicked()
                             {
-                                self.launch(self.last.clone())
+                                self.launch(self.runner.last.clone())
                             }
                         }
                     });
@@ -1434,16 +1422,16 @@ impl Ide {
                 Frame::none()
                     .inner_margin(Margin::symmetric(12., 8.))
                     .show(ui, |ui| {
-                        if self.panel == PanelTab::Terminal {
+                        if self.layout.panel == PanelTab::Terminal {
                             self.shell_panel(ui);
                             return;
                         }
-                        let output = self.panel == PanelTab::Output;
-                        if let Some(t) = self.task.as_mut().filter(|_| output) {
+                        let output = self.layout.panel == PanelTab::Output;
+                        if let Some(t) = self.runner.task.as_mut().filter(|_| output) {
                             if t.child.stdin.is_some() {
                                 ui.horizontal(|ui| {
                                     let input = ui.add(
-                                        TextEdit::singleline(&mut self.input)
+                                        TextEdit::singleline(&mut self.runner.input)
                                             .hint_text("Program input"),
                                     );
                                     if ui.button("Send").clicked()
@@ -1451,8 +1439,8 @@ impl Ide {
                                             && ui.input(|i| i.key_pressed(Key::Enter))
                                     {
                                         if let Some(w) = &mut t.child.stdin {
-                                            let _ = writeln!(w, "{}", self.input);
-                                            self.input.clear();
+                                            let _ = writeln!(w, "{}", self.runner.input);
+                                            self.runner.input.clear();
                                             input.request_focus()
                                         }
                                     }
@@ -1462,20 +1450,23 @@ impl Ide {
                                 });
                             }
                         }
-                        let (links, text, empty): (&[Location], &str, &str) = match self.panel {
+                        let (links, text, empty): (&[Location], &str, &str) = match self
+                            .layout
+                            .panel
+                        {
                             PanelTab::Output => (
-                                &self.build_links,
-                                self.log.as_str(),
+                                &self.runner.build_links,
+                                self.runner.log.as_str(),
                                 "Build the project to see compiler output.",
                             ),
-                            PanelTab::Search => (&self.search_results, "", "No search results."),
-                            PanelTab::Locations => (&self.hits, "", "No locations."),
-                            PanelTab::Docs => (&[], &self.documentation, "No docs."),
+                            PanelTab::Search => (&self.search.results, "", "No search results."),
+                            PanelTab::Locations => (&self.language.hits, "", "No locations."),
+                            PanelTab::Docs => (&[], &self.language.documentation, "No docs."),
                             PanelTab::Terminal => return,
                         };
-                        let running = output && self.task.is_some();
+                        let running = output && self.runner.task.is_some();
                         let go = ScrollArea::both()
-                            .id_salt(self.panel)
+                            .id_salt(self.layout.panel)
                             .stick_to_bottom(running)
                             .show(ui, |ui| {
                                 if links.is_empty() && text.is_empty() && !running {
@@ -1535,6 +1526,7 @@ impl Ide {
         ui.set_width(430.);
         ui.spacing_mut().item_spacing.y = 10.;
         let project = self
+            .session
             .close_prompt
             .as_ref()
             .is_some_and(|p| p.target == CloseTarget::Project);
@@ -1561,7 +1553,12 @@ impl Ide {
                     .on_hover_text(chrome::display_path(&path));
             }
         });
-        if let Some(error) = self.close_prompt.as_ref().and_then(|p| p.error.as_deref()) {
+        if let Some(error) = self
+            .session
+            .close_prompt
+            .as_ref()
+            .and_then(|p| p.error.as_deref())
+        {
             ui.colored_label(chrome::tone(ui, 0xe2b378, 0x955f1b), error);
         }
         ui.add_space(3.);
@@ -1592,7 +1589,7 @@ impl Ide {
 
     fn trust_dialog(&mut self, ctx: &Context) {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.confirm = false;
+            self.workspace.confirm = false;
             return;
         }
         Area::new(Id::new("trust-shade"))
@@ -1641,29 +1638,32 @@ impl Ide {
                 let button = Button::new(RichText::new("Trust and load").color(Color32::WHITE))
                     .fill(chrome::rgb(0x316ac5));
                 if ui.add(button).clicked() {
-                    self.confirm = false;
-                    self.trusted = true;
+                    self.workspace.confirm = false;
+                    self.workspace.trusted = true;
                     self.analyze();
-                    let was_visible = self.bottom;
-                    let shell = was_visible && self.panel == PanelTab::Terminal;
+                    let was_visible = self.layout.bottom;
+                    let shell = was_visible && self.layout.panel == PanelTab::Terminal;
                     if self.project.after_trust.is_none()
                         && self.cargo().is_some()
-                        && self.files.contains(&self.root_path().join("Cargo.toml"))
+                        && self
+                            .workspace
+                            .files
+                            .contains(&self.root_path().join("Cargo.toml"))
                     {
                         self.exec("cargo metadata --no-deps --format-version 1");
                     }
-                    self.bottom = was_visible;
+                    self.layout.bottom = was_visible;
                     if shell {
                         self.toggle_terminal()
                     }
-                    self.cargo_open = true;
-                    if self.side != 4 {
-                        self.side = 0;
-                        self.tree = ui.ctx().screen_rect().width() >= 1020.;
+                    self.layout.cargo_open = true;
+                    if self.layout.side != 4 {
+                        self.layout.side = 0;
+                        self.layout.tree = ui.ctx().screen_rect().width() >= 1020.;
                     }
                 }
                 if ui.button("Keep restricted").clicked() {
-                    self.confirm = false
+                    self.workspace.confirm = false
                 }
             });
         });
@@ -1681,12 +1681,12 @@ fn wasm_plugins_survive_close_and_reopen_without_project_state() {
     plugins::enable_test_git(&mut ide);
     let before = ide.plugins.git().unwrap();
     ide.plugins.test = "previous_project".into();
-    ide.trusted = true;
+    ide.workspace.trusted = true;
     ide.close_project();
     let ctx = Context::default();
     chrome::install_fonts(&ctx);
     let _ = ctx.run(Default::default(), |ctx| ide.draw(ctx));
-    assert!(ide.root.is_none() && !ide.trusted && ide.plugins.test.is_empty());
+    assert!(ide.workspace.root.is_none() && !ide.workspace.trusted && ide.plugins.test.is_empty());
     let start = Instant::now();
     while ide.plugins.git().is_none() || !ide.plugins.has_language("rust") {
         assert!(start.elapsed() < Duration::from_secs(60));
@@ -1694,7 +1694,7 @@ fn wasm_plugins_survive_close_and_reopen_without_project_state() {
         let _ = ctx.run(Default::default(), |ctx| ide.draw(ctx));
     }
     ide.open_project(file);
-    assert!(!ide.trusted && ide.cargo().is_some() && ide.plugins.cache.is_none());
+    assert!(!ide.workspace.trusted && ide.cargo().is_some() && ide.plugins.cache.is_none());
     assert!(!std::sync::Arc::ptr_eq(
         &before,
         &ide.plugins.git().unwrap()

@@ -361,11 +361,11 @@ impl Settings {
 
 impl Ide {
     pub fn load_preferences(&mut self) {
-        let path = self.state.with_file_name("settings.json");
+        let path = self.session.state.with_file_name("settings.json");
         let mut prefs = Preferences {
-            size: self.zoom,
-            terminal_size: self.zoom,
-            light: self.light,
+            size: self.layout.zoom,
+            terminal_size: self.layout.zoom,
+            light: self.layout.light,
             ..Default::default()
         };
         if let Ok(bytes) = fs::read(path) {
@@ -378,17 +378,17 @@ impl Ide {
         prefs.size = prefs.size.clamp(10., 30.);
         prefs.terminal_size = prefs.terminal_size.clamp(10., 30.);
         prefs.git_context = prefs.git_context.clamp(1, 12);
-        self.light = prefs.light;
-        self.zoom = prefs.size;
+        self.layout.light = prefs.light;
+        self.layout.zoom = prefs.size;
         self.settings.values = prefs;
     }
     fn save_preferences(&mut self) -> std::io::Result<()> {
-        let path = self.state.with_file_name("settings.json");
+        let path = self.session.state.with_file_name("settings.json");
         fs::create_dir_all(path.parent().unwrap())?;
         atomic(&path, &serde_json::to_vec_pretty(&self.settings.draft)?)?;
         self.settings.values = self.settings.draft.clone();
-        self.light = self.settings.values.light;
-        self.zoom = self.settings.values.size;
+        self.layout.light = self.settings.values.light;
+        self.layout.zoom = self.settings.values.size;
         self.git.invalidate();
         Ok(())
     }

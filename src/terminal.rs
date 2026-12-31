@@ -299,40 +299,40 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 }
 impl Ide {
     pub fn toggle_terminal(&mut self) {
-        if self.bottom && self.panel == PanelTab::Terminal {
-            self.bottom = false;
+        if self.layout.bottom && self.layout.panel == PanelTab::Terminal {
+            self.layout.bottom = false;
             return;
         }
-        self.bottom = true;
-        self.panel = PanelTab::Terminal;
-        self.focus_edit = false;
+        self.layout.bottom = true;
+        self.layout.panel = PanelTab::Terminal;
+        self.tabs.focus = false;
         if let Some(t) = &mut self.terminal {
             t.focus = true
-        } else if self.trusted {
+        } else if self.workspace.trusted {
             self.start_shell()
         } else {
-            self.confirm = true
+            self.workspace.confirm = true
         }
     }
     pub fn shell_here(&mut self, dir: &Path) -> std::io::Result<()> {
-        if !self.trusted {
+        if !self.workspace.trusted {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         let mut terminal =
             Terminal::start(dir).map_err(|e| std::io::Error::other(e.to_string()))?;
         terminal.focus = true;
         self.terminal = Some(terminal);
-        self.bottom = true;
-        self.panel = PanelTab::Terminal;
-        self.focus_edit = false;
+        self.layout.bottom = true;
+        self.layout.panel = PanelTab::Terminal;
+        self.tabs.focus = false;
         Ok(())
     }
     fn start_shell(&mut self) {
-        if !self.trusted {
-            self.confirm = true;
+        if !self.workspace.trusted {
+            self.workspace.confirm = true;
             return;
         }
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.workspace.root.clone() else {
             return;
         };
         match Terminal::start(&root) {
@@ -366,7 +366,7 @@ impl Ide {
                 self.status = err
             }
         } else if ui
-            .button(if self.trusted {
+            .button(if self.workspace.trusted {
                 "Start shell"
             } else {
                 "Trust workspace…"

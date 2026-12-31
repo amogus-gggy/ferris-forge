@@ -299,7 +299,7 @@ impl Client {
     pub fn start(ctx: Context) -> io::Result<Self> {
         let target: Target = serde_json::from_reader(io::stdin().lock())?;
         let mut ide = Ide::start(data_dir());
-        ide.recents.clear();
+        ide.session.recents.clear();
         ide.plugins = plugins::Plugins::start(std::env::current_exe()?.with_file_name("plugins"));
         let session = Session::start(ctx, target.clone());
         session.request(json!(["open", target.project]));
@@ -319,7 +319,7 @@ impl eframe::App for Client {
         let ide = &mut self.ide;
         while let Ok(reply) = ide.remote.session.as_ref().unwrap().rx.try_recv() {
             match reply {
-                Ok(r) if ide.root.is_none() && r.result[0] == "error" => {
+                Ok(r) if ide.workspace.root.is_none() && r.result[0] == "error" => {
                     self.missing = r.result[2] == true;
                     self.error = Some(
                         r.result[1]
@@ -329,7 +329,7 @@ impl eframe::App for Client {
                     )
                 }
                 Ok(r) => {
-                    if ide.root.is_none() && r.result[0] == "tree" {
+                    if ide.workspace.root.is_none() && r.result[0] == "tree" {
                         TARGET.get_or_init(|| self.target.clone());
                     }
                     ide.remote_reply(r)
@@ -340,7 +340,7 @@ impl eframe::App for Client {
                 }
             }
         }
-        if ide.root.is_none() {
+        if ide.workspace.root.is_none() {
             CentralPanel::default().show(ctx, |ui| {
                 ui.label(
                     self.error
@@ -382,9 +382,9 @@ impl eframe::App for Client {
             });
             return;
         }
-        if ide.close_requested || ctx.input(|i| i.viewport().close_requested()) {
-            ide.close_requested = false;
-            if ide.docs.iter().any(Doc::dirty) || ide.remote.session.as_ref().unwrap().busy() {
+        if ide.session.close_requested || ctx.input(|i| i.viewport().close_requested()) {
+            ide.session.close_requested = false;
+            if ide.tabs.docs.iter().any(Doc::dirty) || ide.remote.session.as_ref().unwrap().busy() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.closing = true;
             } else {
@@ -392,14 +392,15 @@ impl eframe::App for Client {
                 return;
             }
         }
-        if ide.tick.elapsed() > Duration::from_secs(3)
+        if ide.workspace.tick.elapsed() > Duration::from_secs(3)
             && self.error.is_none()
-            && !ide.docs.is_empty()
+            && !ide.tabs.docs.is_empty()
         {
             let root = ide.root_path().to_owned();
             let s = ide.remote.session.as_mut().unwrap();
             if !s.checking && !s.busy() {
                 let paths = ide
+                    .tabs
                     .docs
                     .iter()
                     .filter(|d| !d.conflict)
@@ -407,7 +408,7 @@ impl eframe::App for Client {
                     .collect::<Vec<_>>();
                 s.request(json!(["check", paths]));
                 s.checking = true;
-                ide.tick = Instant::now();
+                ide.workspace.tick = Instant::now();
             }
         }
         ide.draw(ctx);
@@ -426,7 +427,7 @@ impl eframe::App for Client {
                 if !ide.remote.session.as_ref().unwrap().busy()
                     && ui.button("Discard and close").clicked()
                 {
-                    for d in &mut ide.docs {
+                    for d in &mut ide.tabs.docs {
                         d.text.clone_from(&d.base);
                     }
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -458,6 +459,7 @@ impl Ide {
             return false;
         }
         if self
+            .tabs
             .docs
             .iter()
             .any(|d| d.dirty() && (d.readonly || d.conflict))
@@ -466,7 +468,7 @@ impl Ide {
             return false;
         }
         s.failed = false;
-        for d in self.docs.iter().filter(|d| d.dirty()) {
+        for d in self.tabs.docs.iter().filter(|d| d.dirty()) {
             let bytes = d.encoded();
             let req = json!([
                 "save",
@@ -496,7 +498,7 @@ impl Ide {
             let s = self.remote.session.as_mut().unwrap();
             s.saving -= 1;
             if v[0] == "saved" {
-                if let Some(d) = self.docs.iter_mut().find(|d| d.path == p) {
+                if let Some(d) = self.tabs.docs.iter_mut().find(|d| d.path == p) {
                     let saved = Doc::from_bytes(&p, r.data);
                     d.base = saved.text;
                     d.raw = saved.raw;
@@ -511,7 +513,7 @@ impl Ide {
                 s.run = None;
                 s.failed = true;
                 self.status = v[1].to_string();
-                if let Some(d) = self.docs.iter_mut().find(|d| d.path == p) {
+                if let Some(d) = self.tabs.docs.iter_mut().find(|d| d.path == p) {
                     d.conflict = true;
                 }
                 self.remote_read(&p, 0, 0, "conflict");
@@ -526,7 +528,7 @@ impl Ide {
                 if !self.remote.session.as_ref().unwrap().busy() {
                     for n in v[1].as_array().unwrap().iter().filter_map(Value::as_str) {
                         let p = self.root_path().join(n);
-                        if self.docs.iter().any(|d| d.path == p) {
+                        if self.tabs.docs.iter().any(|d| d.path == p) {
                             self.remote_read(&p, 0, 0, "refresh");
                         }
                     }
@@ -534,8 +536,8 @@ impl Ide {
             }
             Some("tree") => {
                 let root = PathBuf::from(v[1].as_str().unwrap());
-                self.root = Some(root.clone());
-                self.files.clear();
+                self.workspace.root = Some(root.clone());
+                self.workspace.files.clear();
                 self.project.empty.clear();
                 for name in v[2].as_array().unwrap().iter().filter_map(Value::as_str) {
                     if name.contains('\\')
@@ -549,12 +551,12 @@ impl Ide {
                             .empty
                             .push(root.join(name.trim_end_matches('/')))
                     } else {
-                        self.files.push(root.join(name))
+                        self.workspace.files.push(root.join(name))
                     }
                 }
-                self.files.sort();
+                self.workspace.files.sort();
                 GIT.store(v[3] == true, Ordering::Relaxed);
-                self.status = format!("Remote · {} files", self.files.len());
+                self.status = format!("Remote · {} files", self.workspace.files.len());
 
                 if q[0] == "new" && q[2] == false {
                     self.open(root.join(q[1].as_str().unwrap()), 0);
@@ -562,7 +564,7 @@ impl Ide {
                 if q[0] == "move" {
                     let old = root.join(q[1].as_str().unwrap());
                     let new = root.join(q[2].as_str().unwrap());
-                    for doc in &mut self.docs {
+                    for doc in &mut self.tabs.docs {
                         if let Ok(rest) = doc.path.strip_prefix(&old) {
                             doc.path = if rest.as_os_str().is_empty() {
                                 new.clone()
@@ -592,7 +594,7 @@ impl Ide {
                     return;
                 }
                 if q[4] == "refresh" {
-                    let Some(d) = self.docs.iter_mut().find(|d| d.path == path) else {
+                    let Some(d) = self.tabs.docs.iter_mut().find(|d| d.path == path) else {
                         return;
                     };
                     if r.data == d.raw {
@@ -608,7 +610,7 @@ impl Ide {
                     }
                 }
                 if q[4] == "conflict" || q[4] == "refresh" {
-                    if !self.docs.iter().any(|d| d.path == path) {
+                    if !self.tabs.docs.iter().any(|d| d.path == path) {
                         return;
                     }
                     self.remote
@@ -619,9 +621,9 @@ impl Ide {
                         .insert(path, r.data);
                     return;
                 }
-                if !self.docs.iter().any(|d| d.path == path) {
-                    self.docs.push(Doc::from_bytes(&path, r.data));
-                    self.closed_tabs.retain(|(p, _)| p != &path);
+                if !self.tabs.docs.iter().any(|d| d.path == path) {
+                    self.tabs.docs.push(Doc::from_bytes(&path, r.data));
+                    self.tabs.closed_tabs.retain(|(p, _)| p != &path);
                 }
                 if q[4] == "edit" {
                     if let Some(edit) = self.remote.session.as_mut().unwrap().edit.take() {
@@ -632,36 +634,36 @@ impl Ide {
                 let line = q[2].as_u64().unwrap() as usize;
                 let col = q[3].as_u64().unwrap() as usize;
                 if q[4] == "run" {
-                    let i = self.docs.iter().position(|d| d.path == path).unwrap();
+                    let i = self.tabs.docs.iter().position(|d| d.path == path).unwrap();
                     self.activate_tab(i);
                     if self.language().is_some_and(|l| l.language == "python") {
                         self.plugin_command(0);
                     }
                 } else if q[4] == "offset" {
-                    let i = self.docs.iter().position(|d| d.path == path).unwrap();
+                    let i = self.tabs.docs.iter().position(|d| d.path == path).unwrap();
                     self.activate_tab(i);
-                    self.docs[i].cursor = line.min(self.docs[i].text.chars().count());
-                    self.docs[i].jump = Some(self.docs[i].cursor);
+                    self.tabs.docs[i].cursor = line.min(self.tabs.docs[i].text.chars().count());
+                    self.tabs.docs[i].jump = Some(self.tabs.docs[i].cursor);
                 } else {
                     self.go_to(path, line, col);
                 }
             }
             Some("hits") => {
-                if q[1] != self.search {
+                if q[1] != self.search.query {
                     return;
                 }
                 for entry in v[1].as_array().unwrap() {
-                    if self.hits.len() >= 1000 {
+                    if self.language.hits.len() >= 1000 {
                         break;
                     }
-                    self.hits.push((
+                    self.language.hits.push((
                         self.root_path().join(entry[0].as_str().unwrap()),
                         entry[1].as_u64().unwrap() as usize,
                         entry[2].as_u64().unwrap() as usize,
                         entry[3].as_str().unwrap().into(),
                     ));
                 }
-                self.status = format!("{} matches", self.hits.len());
+                self.status = format!("{} matches", self.language.hits.len());
             }
             _ => self.status = v[1].to_string(),
         }
@@ -763,7 +765,7 @@ mod tests {
             result: json!(["tree", "/repo", ["Cargo.toml", "sample.rs"], false]),
             data: vec![],
         });
-        assert!(ide.docs.is_empty());
+        assert!(ide.tabs.docs.is_empty());
         assert!(requests.try_recv().is_err());
         ide.open(PathBuf::from("/repo/sample.rs"), 0);
         let (request, _) = requests.recv().unwrap();
@@ -773,19 +775,19 @@ mod tests {
             result: json!(["file", 3]),
             data: b"a\r\n".to_vec(),
         });
-        ide.docs[0].text = "b\n".into();
+        ide.tabs.docs[0].text = "b\n".into();
         ide.save_all();
         let (request, data) = requests.recv().unwrap();
         assert_eq!(data, b"b\r\n");
-        assert!(ide.docs[0].dirty());
-        ide.docs[0].text = "c\n".into();
+        assert!(ide.tabs.docs[0].dirty());
+        ide.tabs.docs[0].text = "c\n".into();
         ide.remote_reply(Reply {
             request,
             result: json!(["saved"]),
             data,
         });
-        assert_eq!(ide.docs[0].base, "b\n");
-        assert_eq!(ide.docs[0].text, "c\n");
+        assert_eq!(ide.tabs.docs[0].base, "b\n");
+        assert_eq!(ide.tabs.docs[0].text, "c\n");
         drop(ide);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }

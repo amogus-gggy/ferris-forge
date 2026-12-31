@@ -44,12 +44,12 @@ fn render_workspace() {
         (800, 600, "welcome-remote"),
     ] {
         if variant == "search" {
-            ide.side = 2;
-            ide.search = "use".into();
+            ide.layout.side = 2;
+            ide.search.query = "use".into();
             ide.find(false, false)
         } else {
-            ide.search.clear();
-            ide.side = 0;
+            ide.search.query.clear();
+            ide.layout.side = 0;
         }
         ide.settings.open = false;
         ide.settings.values.git_badges = false;
@@ -61,32 +61,32 @@ fn render_workspace() {
             ide.settings.begin(4);
         }
         if variant == "git" {
-            ide.trusted = true;
-            ide.side = 4;
+            ide.workspace.trusted = true;
+            ide.layout.side = 4;
             ide.git.sample();
         }
         if variant == "cargo" {
-            ide.trusted = true;
+            ide.workspace.trusted = true;
             ide.status.clear();
             ide.activate_tab(1);
             let name = env!("CARGO_PKG_NAME");
-            ide.metadata = json!({"packages":[{"name":name,"targets":[
+            ide.runner.metadata = json!({"packages":[{"name":name,"targets":[
                 {"kind":["bin"],"name":name,"src_path":root.join("src/main.rs")}
             ]}]});
         }
-        ide.confirm = variant == "trust";
-        ide.bottom = variant == "output";
-        if ide.bottom {
+        ide.workspace.confirm = variant == "trust";
+        ide.layout.bottom = variant == "output";
+        if ide.layout.bottom {
             ide.activate_tab(0);
         }
         if variant == "light" {
             ide.activate_tab(2);
         }
         if variant == "small" {
-            ide.side = 2;
+            ide.layout.side = 2;
         }
         if variant == "tabs" {
-            ide.side = 0;
+            ide.layout.side = 0;
             for file in [
                 "src/files.rs",
                 "src/lsp.rs",
@@ -103,16 +103,16 @@ fn render_workspace() {
             ide.open(root.join("src/main.rs"), 35);
         }
         if variant == "empty" {
-            ide.docs.clear();
-            ide.active = 0;
+            ide.tabs.docs.clear();
+            ide.tabs.active = 0;
         }
         if variant.starts_with("welcome") {
             ide = Ide::start(dir.path().to_path_buf());
-            ide.recents = vec![root.clone()];
+            ide.session.recents = vec![root.clone()];
             ide.remote.open = variant == "welcome-remote";
         }
-        ide.analyzer = ide.service_name().to_string();
-        ide.light = variant == "light";
+        ide.language.analyzer = ide.service_name().to_string();
+        ide.layout.light = variant == "light";
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: 1.,

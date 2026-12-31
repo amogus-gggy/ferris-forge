@@ -134,40 +134,40 @@ fn highlight(
 
 impl Ide {
     pub fn activate_tab(&mut self, index: usize) {
-        if index != self.active {
-            if let Some(d) = self.docs.get(self.active) {
-                self.history.push((d.path.clone(), d.cursor))
+        if index != self.tabs.active {
+            if let Some(d) = self.tabs.docs.get(self.tabs.active) {
+                self.tabs.history.push((d.path.clone(), d.cursor))
             }
-            self.forward.clear();
-            self.active = index;
+            self.tabs.forward.clear();
+            self.tabs.active = index;
         }
-        self.focus_edit = true;
+        self.tabs.focus = true;
     }
     pub fn close_tab(&mut self, i: usize) {
-        if !self.docs.get(i).is_some_and(|d| !d.dirty()) {
+        if !self.tabs.docs.get(i).is_some_and(|d| !d.dirty()) {
             self.status = "Save this file before closing it".into();
             return;
         }
-        let doc = self.docs.remove(i);
+        let doc = self.tabs.docs.remove(i);
         if let Some(s) = &mut self.remote.session {
             s.conflicts.remove(&doc.path);
         }
-        self.closed_tabs.push((doc.path, doc.cursor));
-        if self.closed_tabs.len() > 32 {
-            self.closed_tabs.remove(0);
+        self.tabs.closed_tabs.push((doc.path, doc.cursor));
+        if self.tabs.closed_tabs.len() > 32 {
+            self.tabs.closed_tabs.remove(0);
         }
-        if self.active > i || self.active == self.docs.len() {
-            self.active = self.active.saturating_sub(1)
+        if self.tabs.active > i || self.tabs.active == self.tabs.docs.len() {
+            self.tabs.active = self.tabs.active.saturating_sub(1)
         }
-        self.focus_edit = true;
+        self.tabs.focus = true;
     }
     pub fn reopen_tab(&mut self) {
-        while let Some((path, cursor)) = self.closed_tabs.pop() {
+        while let Some((path, cursor)) = self.tabs.closed_tabs.pop() {
             if self.remote.session.is_some() {
                 self.remote_read(&path, cursor, 0, "offset");
                 return;
             }
-            let count = self.docs.len();
+            let count = self.tabs.docs.len();
             let Some(i) = self.source_index(&path) else {
                 continue;
             };
@@ -175,7 +175,7 @@ impl Ide {
                 continue;
             }
             self.activate_tab(i);
-            let doc = &mut self.docs[i];
+            let doc = &mut self.tabs.docs[i];
             doc.cursor = cursor.min(doc.text.chars().count());
             doc.jump = Some(doc.cursor);
             self.status = "Tab reopened".into();
@@ -184,7 +184,7 @@ impl Ide {
         self.status = "No closed tabs available".into();
     }
     fn reopen_action(&mut self, ui: &mut Ui) {
-        if !self.closed_tabs.is_empty()
+        if !self.tabs.closed_tabs.is_empty()
             && action(
                 ui,
                 "Reopen closed tab",
@@ -233,15 +233,15 @@ impl Ide {
         }
         self.document_actions(ui);
         if action(ui, "Rename…", self.settings.values.key("Shift+F6")) {
-            self.rename_open = true;
-            self.focus_edit = false
+            self.language.rename_open = true;
+            self.tabs.focus = false
         }
-        if !self.undo.is_empty() && action(ui, "Undo group", "") {
+        if !self.edits.undo.is_empty() && action(ui, "Undo group", "") {
             self.apply(true)
         }
         ui.separator();
         if action(ui, "Close tab", self.settings.values.key("Ctrl+W")) {
-            self.close_tab(self.active)
+            self.close_tab(self.tabs.active)
         }
         self.reopen_action(ui);
     }
@@ -250,6 +250,7 @@ impl Ide {
         let mut select = None;
         strip(ui, 40., |ui| {
             let widths: Vec<_> = self
+                .tabs
                 .docs
                 .iter()
                 .map(|d| {
@@ -279,11 +280,11 @@ impl Ide {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.;
-                        for (i, d) in self.docs.iter().enumerate() {
+                        for (i, d) in self.tabs.docs.iter().enumerate() {
                             let name = d.path.file_name().unwrap_or_default().to_string_lossy();
                             let width = widths[i];
                             let (r, res) = ui.allocate_exact_size(vec2(width, 28.), Sense::click());
-                            let active = i == self.active;
+                            let active = i == self.tabs.active;
                             if !active && r.intersect(ui.clip_rect()).width() < width * 0.4 {
                                 continue;
                             }
@@ -297,7 +298,7 @@ impl Ide {
                                     Stroke::new(1.0_f32, tone(ui, 0x365984, 0xa1c1ee)),
                                 );
                                 color = tone(ui, 0xdce8fb, 0x144e9b);
-                                if overflow && (self.focus_edit || resized) {
+                                if overflow && (self.tabs.focus || resized) {
                                     res.scroll_to_me(None)
                                 }
                             } else if res.hovered() {
@@ -358,14 +359,14 @@ impl Ide {
                 popup(ui, &list, |ui| {
                     ui.set_width(310.);
                     ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                        for (i, d) in self.docs.iter().enumerate() {
+                        for (i, d) in self.tabs.docs.iter().enumerate() {
                             let name = d
                                 .path
                                 .strip_prefix(self.root_path())
                                 .unwrap_or(&d.path)
                                 .to_string_lossy();
                             if ui
-                                .add(Button::new(name).selected(self.active == i).truncate())
+                                .add(Button::new(name).selected(self.tabs.active == i).truncate())
                                 .clicked()
                             {
                                 select = Some(i);
@@ -408,16 +409,16 @@ impl Ide {
                     self.pick_folder()
                 }
                 if action(ui, "Show project", self.settings.values.key("Alt+1")) {
-                    self.tree = true;
-                    self.side = 0
+                    self.layout.tree = true;
+                    self.layout.side = 0
                 }
             });
         });
     }
 
     pub fn code_view(&mut self, ui: &mut Ui) {
-        let size = self.zoom;
-        let d = &mut self.docs[self.active];
+        let size = self.layout.zoom;
+        let d = &mut self.tabs.docs[self.tabs.active];
         let extension = d
             .path
             .extension()
@@ -485,9 +486,9 @@ impl Ide {
             if let Some(events) = original {
                 ui.input_mut(|i| i.events = events);
             }
-            if self.focus_edit {
+            if self.tabs.focus {
                 out.response.request_focus();
-                self.focus_edit = false
+                self.tabs.focus = false
             }
             if let Some(c) = d.jump.take() {
                 d.cursor = c.min(d.text.chars().count());
@@ -552,12 +553,17 @@ impl Ide {
                 }
             }
         }
-        self.matches
-            .update(&self.search, self.regex, self.case, &d.text);
+        self.search.matches.update(
+            &self.search.query,
+            self.search.regex,
+            self.search.case,
+            &d.text,
+        );
         painter.set(
             marks,
             Shape::Vec(
-                self.matches
+                self.search
+                    .matches
                     .paint(rows, first, out.galley_pos, rect, d.cursor),
             ),
         );
@@ -597,7 +603,7 @@ impl Ide {
             }
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             if ui.input(|i| i.pointer.primary_clicked()) {
-                self.docs[self.active].cursor = out
+                self.tabs.docs[self.tabs.active].cursor = out
                     .galley
                     .cursor_from_pos(pos - out.galley_pos)
                     .ccursor

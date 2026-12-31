@@ -181,7 +181,7 @@ impl Ide {
     pub fn sidebar(&mut self, ui: &mut Ui, side: usize) {
         let root = self.root_path().to_path_buf();
         let mut collapse = false;
-        let mut reveal = side == 0 && self.focus_edit;
+        let mut reveal = side == 0 && self.tabs.focus;
         ui.spacing_mut().item_spacing.y = 0.;
         strip(ui, 40., |ui| {
             ui.add_space(3.);
@@ -203,9 +203,9 @@ impl Ide {
                 ui.spacing_mut().item_spacing.x = 0.;
                 if tool(ui, Icon::Hide, "Hide panel", false).clicked() {
                     if side == 1 {
-                        self.cargo_open = false
+                        self.layout.cargo_open = false
                     } else {
-                        self.tree = false
+                        self.layout.tree = false
                     }
                 }
                 if side == 0 {
@@ -217,10 +217,10 @@ impl Ide {
                 }
                 if side == 1 && self.language().is_some_and(|l| l.workspace != "cargo") {
                     if tool(ui, Icon::Refresh, "Restart language server", false).clicked() {
-                        if self.trusted {
+                        if self.workspace.trusted {
                             self.analyze()
                         } else {
-                            self.confirm = true
+                            self.workspace.confirm = true
                         }
                     }
                 } else if side == 1 && self.cargo().is_some() {
@@ -230,10 +230,10 @@ impl Ide {
                             self.exec("rustup show")
                         }
                         if action(ui, "Restart analyzer", "") {
-                            if self.trusted {
+                            if self.workspace.trusted {
                                 self.analyze()
                             } else {
-                                self.confirm = true
+                                self.workspace.confirm = true
                             }
                         }
                         if action(ui, "Reload workspace", "") {
@@ -254,7 +254,7 @@ impl Ide {
                 0 => {
                     let target = self.project.reveal.take();
                     let mut tree = Tree {
-                        badges: (self.trusted
+                        badges: (self.workspace.trusted
                             && self.plugins.git().is_some()
                             && self.settings.values.git_badges)
                             .then_some(&self.git),
@@ -266,12 +266,17 @@ impl Ide {
                             python: self.plugins.has_language("python"),
                             git: self.plugins.git().is_some(),
                         },
-                        active: self.docs.get(self.active).map(|d| d.path.as_path()),
+                        active: self
+                            .tabs
+                            .docs
+                            .get(self.tabs.active)
+                            .map(|d| d.path.as_path()),
                         collapse,
                         reveal,
                         picked: None,
                     };
                     let paths = self
+                        .workspace
                         .files
                         .iter()
                         .map(|p| (p.as_path(), false))
@@ -291,7 +296,7 @@ impl Ide {
                     if let Some((path, cmd)) = tree.command {
                         self.project_action(path, cmd, ui.ctx())
                     } else if let Some(path) = tree.picked {
-                        if let Some(i) = self.docs.iter().position(|d| d.path == path) {
+                        if let Some(i) = self.tabs.docs.iter().position(|d| d.path == path) {
                             self.activate_tab(i)
                         } else {
                             self.open(path, 0)
@@ -321,12 +326,12 @@ impl Ide {
                         }
                         ui.add_space(12.);
                         ui.weak(info.server.join(" "));
-                        if self.trusted && self.server.is_none() {
+                        if self.workspace.trusted && self.language.server.is_none() {
                             ui.label("Server offline. Check installation and click Refresh.");
                         }
                         self.problems(ui);
-                        if !self.trusted && ui.button("Trust workspace…").clicked() {
-                            self.confirm = true;
+                        if !self.workspace.trusted && ui.button("Trust workspace…").clicked() {
+                            self.workspace.confirm = true;
                         }
                     } else if self.cargo().is_some() {
                         self.cargo_panel(ui);
@@ -346,8 +351,9 @@ impl Ide {
             });
     }
     fn problems(&mut self, ui: &mut Ui) {
-        if let Some(d) = self.docs.get(self.active) {
+        if let Some(d) = self.tabs.docs.get(self.tabs.active) {
             if let Some(issues) = self
+                .language
                 .server
                 .as_ref()
                 .and_then(|s| s.diagnostics.get(&d.path))
@@ -370,7 +376,7 @@ impl Ide {
         }
     }
     fn structure(&mut self, ui: &mut Ui) {
-        let Some(d) = self.docs.get(self.active) else {
+        let Some(d) = self.tabs.docs.get(self.tabs.active) else {
             return;
         };
         let mut jump = None;
@@ -438,23 +444,23 @@ impl Ide {
                 }
             }
             let query = ui.add(
-                TextEdit::singleline(&mut self.search)
+                TextEdit::singleline(&mut self.search.query)
                     .hint_text("Find text or pattern")
                     .desired_width(f32::INFINITY),
             );
-            if self.focus_find {
+            if self.search.focus {
                 query.request_focus();
-                self.focus_find = false
+                self.search.focus = false
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut self.case, "Match case").changed()
-                    | ui.checkbox(&mut self.regex, "Regex").changed()
+                if ui.checkbox(&mut self.search.case, "Match case").changed()
+                    | ui.checkbox(&mut self.search.regex, "Regex").changed()
                     || query.changed()
                 {
-                    self.matches.hidden = false;
+                    self.search.matches.hidden = false;
                 }
             });
-            if !self.search.is_empty() {
+            if !self.search.query.is_empty() {
                 ui.label(self.match_counter());
             }
             ui.horizontal_wrapped(|ui| {
@@ -473,8 +479,8 @@ impl Ide {
                     self.next_match(false, false)
                 }
                 if ui.button("Clear").clicked() {
-                    self.search.clear();
-                    self.search_results.clear()
+                    self.search.query.clear();
+                    self.search.results.clear()
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -496,7 +502,7 @@ impl Ide {
             });
             ui.separator();
             ui.add(
-                TextEdit::singleline(&mut self.replace)
+                TextEdit::singleline(&mut self.search.replace)
                     .hint_text("Replace with")
                     .desired_width(f32::INFINITY),
             );
@@ -522,8 +528,8 @@ impl Ide {
         self.exec("cargo metadata --no-deps --format-version 1");
     }
     fn cargo_panel(&mut self, ui: &mut Ui) {
-        let targets = run::targets(&self.metadata);
-        let Some(root_path) = self.root.clone() else {
+        let targets = run::targets(&self.runner.metadata);
+        let Some(root_path) = self.workspace.root.clone() else {
             return;
         };
         let root = root_path.file_name().unwrap_or_default().to_string_lossy();
@@ -538,7 +544,12 @@ impl Ide {
         ) {
             if targets.is_empty() {
                 let mut pick = None;
-                for p in self.files.iter().filter(|p| p.ends_with("Cargo.toml")) {
+                for p in self
+                    .workspace
+                    .files
+                    .iter()
+                    .filter(|p| p.ends_with("Cargo.toml"))
+                {
                     let label = p.strip_prefix(&root_path).unwrap_or(p).to_string_lossy();
                     if row(ui, 1, Icon::Package, &label, "", false, None).clicked() {
                         pick = Some(p.clone())
@@ -547,14 +558,14 @@ impl Ide {
                 if let Some(p) = pick {
                     self.open(p, 0)
                 }
-                if !self.trusted {
+                if !self.workspace.trusted {
                     if row(ui, 1, Icon::Lock, "Trust workspace…", "", false, None)
                         .on_hover_text("Enable Cargo and rust-analyzer")
                         .clicked()
                     {
-                        self.confirm = true
+                        self.workspace.confirm = true
                     }
-                } else if self.task.is_none()
+                } else if self.runner.task.is_none()
                     && row(ui, 1, Icon::Refresh, "Load targets", "", false, None).clicked()
                 {
                     self.reload_workspace()
@@ -584,14 +595,14 @@ impl Ide {
                         } else {
                             Icon::Rust
                         };
-                        let resp = row(ui, 2, icon, name, kind, self.target == i, None)
+                        let resp = row(ui, 2, icon, name, kind, self.runner.target == i, None)
                             .on_hover_text(display_path(path));
                         if resp.clicked() {
-                            if self.target != i {
-                                self.test.clear();
-                                self.extra.clear()
+                            if self.runner.target != i {
+                                self.runner.test.clear();
+                                self.runner.extra.clear()
                             }
-                            self.target = i;
+                            self.runner.target = i;
                             self.open(path.clone(), 0);
                         }
                         if resp.double_clicked() && runnable {
@@ -637,7 +648,7 @@ impl Ide {
                 }
             }
         }
-        let Some(t) = targets.get(self.target) else {
+        let Some(t) = targets.get(self.runner.target) else {
             return;
         };
         if !matches!(t.1.as_str(), "bin" | "example" | "lib" | "test") {
@@ -661,14 +672,14 @@ impl Ide {
                     ui.spacing_mut().item_spacing.y = 7.;
                     if matches!(t.1.as_str(), "bin" | "example") {
                         ui.add(
-                            TextEdit::singleline(&mut self.extra)
+                            TextEdit::singleline(&mut self.runner.extra)
                                 .hint_text("Program arguments")
                                 .desired_width(f32::INFINITY),
                         );
                         if ui.button("Run target").clicked() {
                             let mut args = run::args(t, None);
                             args.push("--".into());
-                            args.extend(self.extra.split_whitespace().map(String::from));
+                            args.extend(self.runner.extra.split_whitespace().map(String::from));
                             self.launch(args)
                         }
                         ui.separator();
@@ -678,21 +689,21 @@ impl Ide {
                         a.extend(["--".into(), "--list".into()]);
                         self.launch(a);
                     }
-                    if self.last.last().is_some_and(|s| s == "--list") {
-                        for line in self.log.lines() {
+                    if self.runner.last.last().is_some_and(|s| s == "--list") {
+                        for line in self.runner.log.lines() {
                             if let Some(name) = line.strip_suffix(": test") {
                                 if ui.link(name).clicked() {
-                                    self.test = name.into()
+                                    self.runner.test = name.into()
                                 }
                             }
                         }
                     }
                     ui.add(
-                        TextEdit::singleline(&mut self.test)
+                        TextEdit::singleline(&mut self.runner.test)
                             .hint_text("Exact name or all tests")
                             .desired_width(f32::INFINITY),
                     );
-                    let args = run::args(t, Some(self.test.trim()));
+                    let args = run::args(t, Some(self.runner.test.trim()));
                     ui.add(
                         Label::new(RichText::new(args.join(" ")).monospace().color(muted(ui)))
                             .wrap(),

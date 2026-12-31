@@ -441,7 +441,13 @@ pub fn enable_test_git(ide: &mut Ide) {
 }
 impl Ide {
     pub fn language(&self) -> Option<&Info> {
-        let ext = self.docs.get(self.active)?.path.extension()?.to_str()?;
+        let ext = self
+            .tabs
+            .docs
+            .get(self.tabs.active)?
+            .path
+            .extension()?
+            .to_str()?;
         self.plugins
             .matching(ext)
             .find(|p| !p.info.language.is_empty())
@@ -461,7 +467,7 @@ impl Ide {
         let Some(args) = self.tools().and_then(|l| l.commands.get(index)) else {
             return;
         };
-        let Some(doc) = self.docs.get(self.active) else {
+        let Some(doc) = self.tabs.docs.get(self.tabs.active) else {
             if !args.iter().any(|s| s.contains("{file}")) {
                 self.start_task(args[1..].to_vec(), true)
             }
@@ -485,7 +491,7 @@ impl Ide {
         let test = self.plugins.test.trim();
         if args.iter().any(|s| s == "{test}") && (test.is_empty() || test.starts_with('-')) {
             self.status = "Enter a test name in the tasks panel".into();
-            self.cargo_open = true;
+            self.layout.cargo_open = true;
             return;
         }
         let args = args[1..]
@@ -504,7 +510,7 @@ impl Ide {
 
 impl Ide {
     pub fn document_actions(&mut self, ui: &mut Ui) {
-        let Some(doc) = self.docs.get(self.active) else {
+        let Some(doc) = self.tabs.docs.get(self.tabs.active) else {
             return;
         };
         let ext = doc.path.extension().and_then(|s| s.to_str()).unwrap_or("");
@@ -560,8 +566,9 @@ impl Ide {
         };
         if reply.generation != self.plugins.generation
             || !self
+                .tabs
                 .docs
-                .get(self.active)
+                .get(self.tabs.active)
                 .is_some_and(|d| d.path == reply.path && d.text == reply.text)
         {
             self.status = "Document or plugin changed. Run the action again.".into();
@@ -572,7 +579,7 @@ impl Ide {
             Ok(forge_plugin::Action::Locations(mut locations)) => {
                 locations.truncate(1000);
                 locations.sort_by_key(|(offset, _)| *offset);
-                self.hits.clear();
+                self.language.hits.clear();
                 let (mut previous, mut line, mut col) = (0, 0, 0);
                 for (offset, label) in locations {
                     let end = offset as usize;
@@ -588,27 +595,27 @@ impl Ide {
                         }
                     }
                     previous = end;
-                    self.hits.push((
+                    self.language.hits.push((
                         reply.path.clone(),
                         line,
                         col,
                         label.chars().take(200).collect(),
                     ));
                 }
-                self.panel = PanelTab::Locations;
-                self.bottom = true;
-                format!("{} locations", self.hits.len())
+                self.layout.panel = PanelTab::Locations;
+                self.layout.bottom = true;
+                format!("{} locations", self.language.hits.len())
             }
             Ok(forge_plugin::Action::Replace(new)) => {
-                if !self.preview.is_empty() {
+                if !self.edits.preview.is_empty() {
                     return;
                 }
-                if new.len() > 8 * 1024 * 1024 || self.docs[self.active].readonly {
+                if new.len() > 8 * 1024 * 1024 || self.tabs.docs[self.tabs.active].readonly {
                     "Cannot replace this document".into()
                 } else if new == reply.text {
                     "No changes".into()
                 } else {
-                    self.preview.push((reply.path, reply.text, new));
+                    self.edits.preview.push((reply.path, reply.text, new));
                     "Review the plugin edit".into()
                 }
             }

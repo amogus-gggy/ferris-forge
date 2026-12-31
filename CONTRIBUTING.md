@@ -22,13 +22,15 @@ The test thread setting serializes the tests separately. Neither command opens a
 
 | Area | Files |
 | --- | --- |
-| Startup, workspace state, trust and command dispatch | [main.rs](src/main.rs) |
+| Startup and IDE composition | [main.rs](src/main.rs) |
+| Project lifecycle, trust, recovery and close requests | [workspace.rs](src/workspace.rs), [session.rs](src/session.rs) |
 | File loading, UTF-16 offsets, edit ranges and safe writes | [files.rs](src/files.rs) |
+| Open buffers, navigation history and edit previews | [buffers.rs](src/buffers.rs), [edits.rs](src/edits.rs) |
 | Frame updates, shortcuts, dialogs and integration tests | [ui.rs](src/ui.rs) |
 | Window controls, colors, typography and icons | [chrome.rs](src/chrome.rs), [icons.rs](src/icons.rs) |
 | Tabs, highlighting, project tree and Cargo targets | [editor.rs](src/editor.rs), [explorer.rs](src/explorer.rs) |
 | Source navigation, search and Rust support | [navigation.rs](src/navigation.rs), [search.rs](src/search.rs), [Rust plugin](plugins/rust/src/lib.rs) |
-| Language server, processes and terminal | [lsp.rs](src/lsp.rs), [run.rs](src/run.rs), [terminal.rs](src/terminal.rs) |
+| Language server, processes and terminal | [language.rs](src/language.rs), [lsp.rs](src/lsp.rs), [run.rs](src/run.rs), [terminal.rs](src/terminal.rs) |
 | Wasm runtime, loader, ABI and integration tests | [wasm.rs](src/wasm.rs), [highlighting.rs](src/highlighting.rs), [plugins.rs](src/plugins.rs), [SDK](plugin-sdk/src/lib.rs), [plugin_tests.rs](src/plugin_tests.rs) |
 | Git commands, status parsing and desktop bridge | [Git plugin](plugins/git/src/lib.rs), [Git host](src/git.rs), [panel](src/git_ui.rs) |
 | Offscreen rendering | [render_test.rs](src/render_test.rs) |

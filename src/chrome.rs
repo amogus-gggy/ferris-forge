@@ -284,7 +284,12 @@ impl Ide {
             .pick_file()
             .and_then(|p| p.canonicalize().ok())
         {
-            if self.root.as_deref().is_some_and(|root| p.starts_with(root)) {
+            if self
+                .workspace
+                .root
+                .as_deref()
+                .is_some_and(|root| p.starts_with(root))
+            {
                 self.open(p, 0)
             } else {
                 self.open_project(p)
@@ -301,7 +306,7 @@ impl Ide {
         if action(ui, "Open file…", self.settings.values.key("Ctrl+O")) {
             self.pick_file()
         }
-        if self.root.is_some() && action(ui, "Close project", "") {
+        if self.workspace.root.is_some() && action(ui, "Close project", "") {
             self.close_project()
         }
         if action(ui, "Save all", self.settings.values.key("Ctrl+S")) {
@@ -309,8 +314,8 @@ impl Ide {
         }
         ui.separator();
         if action(ui, "Project", self.settings.values.key("Alt+1")) {
-            self.tree = true;
-            self.side = 0
+            self.layout.tree = true;
+            self.layout.side = 0
         }
         if action(ui, "Find", self.settings.values.key("Ctrl+F")) {
             self.show_find()
@@ -322,13 +327,13 @@ impl Ide {
             self.settings.begin(0)
         }
         if action(ui, "Tasks", "") {
-            self.cargo_open = true;
+            self.layout.cargo_open = true;
             if ui.ctx().screen_rect().width() < 1020. {
-                self.tree = false
+                self.layout.tree = false
             }
         }
-        if !self.trusted && action(ui, "Trust workspace…", "") {
-            self.confirm = true
+        if !self.workspace.trusted && action(ui, "Trust workspace…", "") {
+            self.workspace.confirm = true
         }
     }
     pub fn show_plugins(&mut self) {
@@ -336,15 +341,15 @@ impl Ide {
         self.settings.begin(4);
     }
     pub fn show_find(&mut self) {
-        self.matches.hidden = false;
-        self.side = 2;
-        self.tree = true;
-        self.focus_find = true;
+        self.search.matches.hidden = false;
+        self.layout.side = 2;
+        self.layout.tree = true;
+        self.search.focus = true;
     }
     fn toolbar(&mut self, ui: &mut Ui) {
         let wide = ui.available_width() >= 1000.;
         let medium = ui.available_width() >= 800.;
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.workspace.root.clone() else {
             return;
         };
         let project = root
@@ -362,7 +367,7 @@ impl Ide {
         if medium {
             ui.add_space(3.);
             if ui
-                .add_enabled_ui(!self.history.is_empty(), |ui| {
+                .add_enabled_ui(!self.tabs.history.is_empty(), |ui| {
                     tool(
                         ui,
                         Icon::Back,
@@ -376,7 +381,7 @@ impl Ide {
                 self.navigate(false)
             }
             if ui
-                .add_enabled_ui(!self.forward.is_empty(), |ui| {
+                .add_enabled_ui(!self.tabs.forward.is_empty(), |ui| {
                     tool(
                         ui,
                         Icon::Forward,
@@ -435,8 +440,8 @@ impl Ide {
         );
         popup(ui, &res.on_hover_text(display_path(&root)), |ui| {
             if action(ui, "Show in Project", self.settings.values.key("Alt+1")) {
-                self.side = 0;
-                self.tree = true
+                self.layout.side = 0;
+                self.layout.tree = true
             }
             if action(ui, "Open folder…", self.settings.values.key("Ctrl+Shift+O")) {
                 self.pick_folder()
@@ -449,7 +454,7 @@ impl Ide {
             }
         });
         if wide && self.plugins.git().is_some() {
-            if let Some(branch) = &self.branch {
+            if let Some(branch) = &self.workspace.branch {
                 let size = measure(ui, branch).min(120.);
                 let (r, button) = ui.allocate_exact_size(vec2(size + 46., 28.), Sense::click());
                 if button.hovered() {
@@ -522,7 +527,7 @@ impl Ide {
                 .unwrap_or_default();
             let cargo = self.tools().is_some_and(|l| l.workspace == "cargo");
             let selected = (if cargo {
-                self.run_choice
+                self.runner.choice
             } else {
                 self.plugins.choice
             })
@@ -544,13 +549,13 @@ impl Ide {
                 if actions.is_empty() && action(ui, "Plugins…", "") {
                     self.show_plugins()
                 }
-                if !self.last.is_empty()
+                if !self.runner.last.is_empty()
                     && action(ui, "Repeat", self.settings.values.key("Shift+F10"))
                 {
-                    self.launch(self.last.clone())
+                    self.launch(self.runner.last.clone())
                 }
             });
-            if let Some(t) = &mut self.task {
+            if let Some(t) = &mut self.runner.task {
                 if tool(
                     ui,
                     Icon::Stop,
@@ -612,7 +617,7 @@ impl Ide {
                     for (i, label) in actions.iter().enumerate() {
                         if action(ui, label, if i == selected { "Selected" } else { "" }) {
                             if cargo {
-                                self.run_choice = i
+                                self.runner.choice = i
                             } else {
                                 self.plugins.choice = i
                             }
@@ -624,7 +629,7 @@ impl Ide {
                     self.show_plugins()
                 }
             });
-            if !self.trusted {
+            if !self.workspace.trusted {
                 let label = if wide { "Restricted" } else { "" };
                 let (r, lock) =
                     ui.allocate_exact_size(vec2(if wide { 98. } else { 28. }, 28.), Sense::click());
@@ -650,7 +655,7 @@ impl Ide {
                     .on_hover_text("Trust workspace to enable tools")
                     .clicked()
                 {
-                    self.confirm = true
+                    self.workspace.confirm = true
                 }
             }
             if cfg!(windows) {
@@ -673,7 +678,7 @@ impl Ide {
         let font = FontId::proportional(12.5);
         let mut x = r.left() + 14.;
         let mut right = r.right() - 14.;
-        if let Some(d) = self.docs.get(self.active) {
+        if let Some(d) = self.tabs.docs.get(self.tabs.active) {
             let pos = d.position();
             let loc = format!(
                 "{}:{}",
@@ -690,14 +695,14 @@ impl Ide {
                 );
                 right = rr.left() - 18.;
             }
-            if self.ready && r.width() > 820. {
+            if self.language.ready && r.width() > 820. {
                 let rr = ui.painter().text(
                     pos2(right, r.center().y),
                     Align2::RIGHT_CENTER,
-                    if self.analyzer == "rust" {
+                    if self.language.analyzer == "rust" {
                         "rust-analyzer"
                     } else {
-                        &self.analyzer
+                        &self.language.analyzer
                     },
                     font.clone(),
                     color,
@@ -767,7 +772,7 @@ impl Ide {
         }
     }
     pub fn chrome(&mut self, ctx: &Context) {
-        let shell = if self.light {
+        let shell = if self.layout.light {
             rgb(0xf0f2f5)
         } else {
             rgb(0x25272b)
@@ -818,10 +823,10 @@ impl Ide {
                     (3, Icon::Outline, "Structure".into()),
                     (2, Icon::Search, self.settings.values.hint("Find", "Ctrl+F")),
                 ] {
-                    if tool(ui, icon, &label, self.tree && self.side == n).clicked() {
-                        self.tree = !self.tree || self.side != n;
-                        self.side = n;
-                        self.focus_find = n == 2
+                    if tool(ui, icon, &label, self.layout.tree && self.layout.side == n).clicked() {
+                        self.layout.tree = !self.layout.tree || self.layout.side != n;
+                        self.layout.side = n;
+                        self.search.focus = n == 2
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
@@ -830,7 +835,7 @@ impl Ide {
                             ui,
                             Icon::Branch,
                             &self.settings.values.hint("Git", "Alt+9"),
-                            self.tree && self.side == 4,
+                            self.layout.tree && self.layout.side == 4,
                         )
                         .clicked()
                     {
@@ -840,7 +845,7 @@ impl Ide {
                         ui,
                         Icon::Terminal,
                         &self.settings.values.hint("Terminal", "Alt+F12"),
-                        self.bottom && self.panel == PanelTab::Terminal,
+                        self.layout.bottom && self.layout.panel == PanelTab::Terminal,
                     )
                     .clicked()
                     {
@@ -850,12 +855,13 @@ impl Ide {
                         ui,
                         Icon::Output,
                         "Output",
-                        self.bottom && self.panel == PanelTab::Output,
+                        self.layout.bottom && self.layout.panel == PanelTab::Output,
                     )
                     .clicked()
                     {
-                        self.bottom = !self.bottom || self.panel != PanelTab::Output;
-                        self.panel = PanelTab::Output
+                        self.layout.bottom =
+                            !self.layout.bottom || self.layout.panel != PanelTab::Output;
+                        self.layout.panel = PanelTab::Output
                     }
                 });
             });
@@ -866,7 +872,7 @@ impl Ide {
             .frame(rail)
             .show(ctx, |ui| {
                 let compact = ctx.screen_rect().width() < 1020.;
-                let visible = self.cargo_open && (!compact || !self.tree);
+                let visible = self.layout.cargo_open && (!compact || !self.layout.tree);
                 if tool(
                     ui,
                     Icon::Package,
@@ -875,9 +881,9 @@ impl Ide {
                 )
                 .clicked()
                 {
-                    self.cargo_open = !visible;
-                    if compact && self.cargo_open {
-                        self.tree = false
+                    self.layout.cargo_open = !visible;
+                    if compact && self.layout.cargo_open {
+                        self.layout.tree = false
                     }
                 }
             });
@@ -888,9 +894,11 @@ impl Ide {
     pub fn panels(&mut self, ctx: &Context) {
         let w = ctx.available_rect().width();
         let frame = panel_frame(ctx);
-        let git = self.tree && self.side == 4;
-        let cargo = !git && self.cargo_open && (ctx.screen_rect().width() >= 1020. || !self.tree);
-        if self.tree {
+        let git = self.layout.tree && self.layout.side == 4;
+        let cargo = !git
+            && self.layout.cargo_open
+            && (ctx.screen_rect().width() >= 1020. || !self.layout.tree);
+        if self.layout.tree {
             let max = (w - if cargo { 730. } else { 460. }).clamp(185., w.max(370.) * 0.5);
             SidePanel::left(if git { "version-control" } else { "side" })
                 .show_separator_line(false)
@@ -909,7 +917,7 @@ impl Ide {
                     if git {
                         self.git_panel(ui)
                     } else {
-                        self.sidebar(ui, self.side)
+                        self.sidebar(ui, self.layout.side)
                     }
                 });
         }

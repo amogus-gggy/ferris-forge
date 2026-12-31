@@ -340,11 +340,12 @@ impl Ide {
         chrome::strip(ui, 39., |ui| {
             ui.strong("Git");
             ui.add(
-                Label::new(RichText::new(self.branch.as_deref().unwrap_or("")).weak()).truncate(),
+                Label::new(RichText::new(self.workspace.branch.as_deref().unwrap_or("")).weak())
+                    .truncate(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if chrome::tool(ui, Icon::Hide, "Hide Git", false).clicked() {
-                    self.tree = false;
+                    self.layout.tree = false;
                 }
                 if chrome::tool(ui, Icon::Refresh, "Refresh", false).clicked() {
                     next = Some(Job::default())
@@ -357,10 +358,10 @@ impl Ide {
         Frame::none()
             .inner_margin(Margin::symmetric(10., 6.))
             .show(ui, |ui| {
-                if !self.trusted {
+                if !self.workspace.trusted {
                     ui.label("Trust this project to run Git.");
                     if ui.button("Trust workspace…").clicked() {
-                        self.confirm = true
+                        self.workspace.confirm = true
                     }
                     return;
                 }
@@ -480,7 +481,7 @@ impl Ide {
             });
         }
         ui.separator();
-        let font = FontId::monospace(self.zoom.min(17.));
+        let font = FontId::monospace(self.layout.zoom.min(17.));
         let lines: Vec<_> = view.text.lines().collect();
         let h = font.size + 6.;
         ui.spacing_mut().item_spacing.y = 0.;

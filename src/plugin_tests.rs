@@ -150,10 +150,10 @@ fn rust_activation_and_external_location_links() {
     );
     let link = json!({"targetUri":lsp::uri(&dependency),"targetSelectionRange":{"start":{"line":1,"character":10}}});
     ide.show_locations("definition", &link);
-    assert_eq!(ide.docs.len(), 1);
-    ide.trusted = true;
+    assert_eq!(ide.tabs.docs.len(), 1);
+    ide.workspace.trusted = true;
     ide.show_locations("definition", &link);
-    let d = &ide.docs[ide.active];
+    let d = &ide.tabs.docs[ide.tabs.active];
     assert!(d.readonly);
     assert_eq!(d.text.chars().nth(d.cursor), Some('f'));
     assert!(ide.ensure(&dependency).is_none());
@@ -167,7 +167,12 @@ fn wait(ide: &mut Ide, done: impl Fn(&Ide) -> bool) {
     let start = Instant::now();
     while !done(ide) {
         ide.poll();
-        assert!(start.elapsed().as_secs() < 60, "{} {}", ide.status, ide.log);
+        assert!(
+            start.elapsed().as_secs() < 60,
+            "{} {}",
+            ide.status,
+            ide.runner.log
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
 }
@@ -233,61 +238,74 @@ fn python_tools() {
         )
         .unwrap();
     ide.plugin_command(0);
-    assert!(ide.confirm && ide.task.is_none());
-    ide.trusted = true;
+    assert!(ide.workspace.confirm && ide.runner.task.is_none());
+    ide.workspace.trusted = true;
     ide.analyze();
-    wait(&mut ide, |i| i.ready || i.server.is_none());
-    assert!(ide.ready, "{}", ide.status);
-    ide.docs[0].cursor = ide.docs[0].text.rfind("twice").unwrap() + 1;
+    wait(&mut ide, |i| {
+        i.language.ready || i.language.server.is_none()
+    });
+    assert!(ide.language.ready, "{}", ide.status);
+    ide.tabs.docs[0].cursor = ide.tabs.docs[0].text.rfind("twice").unwrap() + 1;
     ide.ask("definition");
-    wait(&mut ide, |i| i.pending.is_none());
-    assert_eq!(ide.hits.first().map(|h| h.1), Some(0), "{}", ide.status);
-    ide.docs[0].cursor = ide.docs[0].text.find("print").unwrap() + 3;
+    wait(&mut ide, |i| i.language.pending.is_none());
+    assert_eq!(
+        ide.language.hits.first().map(|h| h.1),
+        Some(0),
+        "{}",
+        ide.status
+    );
+    ide.tabs.docs[0].cursor = ide.tabs.docs[0].text.find("print").unwrap() + 3;
     ide.ask("completion");
-    wait(&mut ide, |i| i.pending.is_none());
+    wait(&mut ide, |i| i.language.pending.is_none());
     assert!(
-        ide.completions.take().is_some_and(|(_, _, items)| items
-            .iter()
-            .any(|item| item["textEdit"]["range"].is_object())),
+        ide.language
+            .completions
+            .take()
+            .is_some_and(|(_, _, items)| items
+                .iter()
+                .any(|item| item["textEdit"]["range"].is_object())),
         "{}",
         ide.status
     );
     ide.ask("formatting");
-    wait(&mut ide, |i| i.pending.is_none());
-    assert!(!ide.preview.is_empty(), "{}", ide.status);
-    ide.preview.clear();
-    ide.docs[0].cursor = 5;
-    ide.rename = "double".into();
+    wait(&mut ide, |i| i.language.pending.is_none());
+    assert!(!ide.edits.preview.is_empty(), "{}", ide.status);
+    ide.edits.preview.clear();
+    ide.tabs.docs[0].cursor = 5;
+    ide.language.rename = "double".into();
     ide.ask("rename");
-    wait(&mut ide, |i| i.pending.is_none());
+    wait(&mut ide, |i| i.language.pending.is_none());
     assert!(
-        ide.preview.iter().any(|e| e.2.contains("double(21)")),
+        ide.edits.preview.iter().any(|e| e.2.contains("double(21)")),
         "{}",
         ide.status
     );
     ide.apply(false);
     ide.plugin_command(0);
-    wait(&mut ide, |i| i.task.is_none());
-    assert!(ide.log.contains("42"), "{}", ide.log);
+    wait(&mut ide, |i| i.runner.task.is_none());
+    assert!(ide.runner.log.contains("42"), "{}", ide.runner.log);
     ide.plugin_command(1);
-    wait(&mut ide, |i| i.task.is_none());
-    assert!(ide.status.starts_with("Finished"), "{}", ide.log);
+    wait(&mut ide, |i| i.runner.task.is_none());
+    assert!(ide.status.starts_with("Finished"), "{}", ide.runner.log);
     let test = dir.join("test_example.py");
     fs::write(&test,"import unittest\nclass Example(unittest.TestCase):\n    def test_it(self): self.assertEqual(1, 1)\n").unwrap();
     ide.open(test, 0);
     ide.plugins.test = "test_example.Example.test_it".into();
     for index in [2, 3, 4] {
         ide.plugin_command(index);
-        wait(&mut ide, |i| i.task.is_none());
-        assert!(ide.log.contains("Ran 1 test"), "{}", ide.log);
+        wait(&mut ide, |i| i.runner.task.is_none());
+        assert!(ide.runner.log.contains("Ran 1 test"), "{}", ide.runner.log);
     }
-    ide.docs[ide.active].text.push_str("print(unknown_name)\n");
+    ide.tabs.docs[ide.tabs.active]
+        .text
+        .push_str("print(unknown_name)\n");
     wait(&mut ide, |i| {
-        i.server
+        i.language
+            .server
             .as_ref()
             .unwrap()
             .diagnostics
-            .get(&i.docs[i.active].path)
+            .get(&i.tabs.docs[i.tabs.active].path)
             .is_some_and(|v| v.iter().any(|(_, s)| s.contains("unknown_name")))
     });
 }
@@ -358,7 +376,7 @@ fn action_preview_is_reviewed_and_stale_edits_are_discarded() {
     let path = root.join("a.txt");
     fs::write(&path, "a").unwrap();
     let mut ide = Ide::restore(root.clone(), path.clone(), root.join("session.json"));
-    assert_eq!(ide.docs.len(), 1, "{}", ide.status);
+    assert_eq!(ide.tabs.docs.len(), 1, "{}", ide.status);
     let send = |ide: &mut Ide, text: &str, action| {
         let (tx, rx) = mpsc::channel();
         ide.plugins.action = Some(rx);
@@ -372,20 +390,20 @@ fn action_preview_is_reviewed_and_stale_edits_are_discarded() {
         ide.poll_action();
     };
     send(&mut ide, "stale", forge_plugin::Action::Replace("c".into()));
-    assert!(ide.preview.is_empty());
+    assert!(ide.edits.preview.is_empty());
     send(&mut ide, "a", forge_plugin::Action::Replace("🦀b".into()));
-    assert_eq!(ide.preview.len(), 1);
-    assert_eq!(ide.docs[0].text, "a");
+    assert_eq!(ide.edits.preview.len(), 1);
+    assert_eq!(ide.tabs.docs[0].text, "a");
     ide.apply(false);
-    assert_eq!(ide.docs[0].text, "🦀b");
+    assert_eq!(ide.tabs.docs[0].text, "🦀b");
     send(
         &mut ide,
         "🦀b",
         forge_plugin::Action::Locations(vec![(1, "bad".into()), (4, "b".into())]),
     );
-    assert_eq!(ide.hits, [(path.clone(), 0, 2, "b".into())]);
+    assert_eq!(ide.language.hits, [(path.clone(), 0, 2, "b".into())]);
     ide.apply(true);
-    assert_eq!(ide.docs[0].text, "a");
+    assert_eq!(ide.tabs.docs[0].text, "a");
     assert_eq!(fs::read_to_string(path).unwrap(), "a");
 }
 
@@ -399,15 +417,15 @@ fn git_activation_and_workspace_trust_are_independent() {
     ide.plugins = Plugins::start(root.join("plugins"));
     let ctx = Context::default();
     ide.project_git(".".into(), true);
-    assert_ne!(ide.side, 4);
+    assert_ne!(ide.layout.side, 4);
     enable_test_git(&mut ide);
     ide.project_git(".".into(), true);
-    assert!(ide.confirm && ide.side == 4);
+    assert!(ide.workspace.confirm && ide.layout.side == 4);
     ide.git.sample();
     ide.plugins.change(&module_name("git"), false);
-    ide.trusted = true;
+    ide.workspace.trusted = true;
     ide.git_tick(&ctx);
-    assert!(ide.git.view.is_none() && ide.side == 0 && ide.plugins.git().is_none());
+    assert!(ide.git.view.is_none() && ide.layout.side == 0 && ide.plugins.git().is_none());
 }
 
 #[test]

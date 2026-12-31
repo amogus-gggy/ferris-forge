@@ -3,19 +3,19 @@ use super::*;
 #[test]
 fn reopen_tabs_in_reverse_order_and_clamp_cursor() {
     let (_tmp, mut ide) = setup();
-    let first = ide.docs[ide.active].path.clone();
-    ide.docs[ide.active].cursor = 4;
-    ide.close_tab(ide.active);
+    let first = ide.tabs.docs[ide.tabs.active].path.clone();
+    ide.tabs.docs[ide.tabs.active].cursor = 4;
+    ide.close_tab(ide.tabs.active);
     let second = ide.root_path().join("src/sample.rs");
     ide.open(second.clone(), 0);
-    ide.close_tab(ide.active);
+    ide.close_tab(ide.tabs.active);
     fs::write(&first, "я").unwrap();
     ide.reopen_tab();
-    assert_eq!(ide.docs[ide.active].path, second);
+    assert_eq!(ide.tabs.docs[ide.tabs.active].path, second);
     ide.reopen_tab();
-    assert_eq!(ide.docs[ide.active].path, first);
-    assert_eq!(ide.docs[ide.active].jump, Some(1));
-    assert!(ide.closed_tabs.is_empty());
+    assert_eq!(ide.tabs.docs[ide.tabs.active].path, first);
+    assert_eq!(ide.tabs.docs[ide.tabs.active].jump, Some(1));
+    assert!(ide.tabs.closed_tabs.is_empty());
 }
 
 fn setup() -> (tempfile::TempDir, Ide) {
@@ -44,15 +44,15 @@ fn execute(ide: &mut Ide, path: &Path, action: Action, name: &str) -> io::Result
 #[test]
 fn create_move_and_rename_keep_open_drafts() {
     let (_tmp, mut ide) = setup();
-    let root = ide.root.clone().unwrap();
+    let root = ide.workspace.root.clone().unwrap();
     let folder = root.join("new dir");
     execute(&mut ide, &root, Folder, "new dir").unwrap();
     assert!(ide.project.empty.contains(&folder));
     execute(&mut ide, &folder, New("rs"), "draft").unwrap();
     let file = folder.join("draft.rs");
-    assert_eq!(ide.docs[ide.active].path, file);
+    assert_eq!(ide.tabs.docs[ide.tabs.active].path, file);
     assert!(!ide.project.empty.contains(&folder));
-    ide.docs[ide.active].text = "unsaved".into();
+    ide.tabs.docs[ide.tabs.active].text = "unsaved".into();
     assert!(execute(&mut ide, &folder, Trash, "").is_err());
     assert!(execute(&mut ide, &file, New(""), "draft.rs").is_err());
     assert!(execute(&mut ide, &folder, Rename, "src").is_err());
@@ -61,8 +61,8 @@ fn create_move_and_rename_keep_open_drafts() {
     execute(&mut ide, &folder, Rename, "renamed").unwrap();
     execute(&mut ide, &root.join("renamed/draft.rs"), Move, "src").unwrap();
     let moved = root.join("src/draft.rs");
-    assert_eq!(ide.docs[ide.active].path, moved);
-    assert_eq!(ide.docs[ide.active].text, "unsaved");
+    assert_eq!(ide.tabs.docs[ide.tabs.active].path, moved);
+    assert_eq!(ide.tabs.docs[ide.tabs.active].text, "unsaved");
     assert_eq!(fs::read_to_string(&moved).unwrap(), "");
     assert!(ide.save_all());
     assert_eq!(fs::read_to_string(&moved).unwrap(), "unsaved");
@@ -71,14 +71,14 @@ fn create_move_and_rename_keep_open_drafts() {
 #[test]
 fn copy_cut_find_and_trust() {
     let (_tmp, mut ide) = setup();
-    let root = ide.root.clone().unwrap();
+    let root = ide.workspace.root.clone().unwrap();
     let src = root.join("src");
     execute(&mut ide, &src, Duplicate, "backup").unwrap();
     assert!(root.join("backup/sample.rs").is_file());
     execute(&mut ide, &src, Find, "").unwrap();
-    ide.search = "sample".into();
+    ide.search.query = "sample".into();
     ide.find(true, false);
-    assert_eq!(ide.search_results.len(), 1);
+    assert_eq!(ide.search.results.len(), 1);
     execute(&mut ide, &src.join("sample.rs"), Copy, "").unwrap();
     execute(&mut ide, &root, Paste, "").unwrap();
     assert!(execute(&mut ide, &root, Paste, "").is_err());
@@ -88,7 +88,7 @@ fn copy_cut_find_and_trust() {
     assert!(src.join("renamed.rs").is_file());
     assert!(!ide.project.can_paste());
     execute(&mut ide, &src, Terminal, "").unwrap();
-    assert!(ide.confirm && ide.terminal.is_none());
+    assert!(ide.workspace.confirm && ide.terminal.is_none());
     assert!(execute(&mut ide, &root, Trash, "").is_err());
 }
 #[test]
@@ -150,7 +150,7 @@ fn right_click_targets_the_clicked_row() {
         ide.project.dialog.as_ref().unwrap().path,
         ide.root_path().join("src/sample.rs")
     );
-    assert!(ide.docs[ide.active].path.ends_with("other.txt"));
+    assert!(ide.tabs.docs[ide.tabs.active].path.ends_with("other.txt"));
     let _ = frame(&mut ide, vec![Event::Text("moved.rs".into())]);
     let _ = frame(
         &mut ide,

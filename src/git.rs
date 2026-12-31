@@ -341,8 +341,8 @@ impl Ide {
         self.git_start(Job::view(target))
     }
     pub fn toggle_git(&mut self) {
-        if self.tree && self.side == 4 {
-            self.tree = false
+        if self.layout.tree && self.layout.side == 4 {
+            self.layout.tree = false
         } else {
             self.open_git(self.git.tab)
         }
@@ -352,8 +352,8 @@ impl Ide {
             self.show_plugins();
             return;
         }
-        self.tree = true;
-        self.side = 4;
+        self.layout.tree = true;
+        self.layout.side = 4;
         self.git.tab = tab;
         self.git.invalidate();
     }
@@ -361,8 +361,8 @@ impl Ide {
         let Some(provider) = self.plugins.git() else {
             return;
         };
-        if !self.trusted {
-            self.confirm = true;
+        if !self.workspace.trusted {
+            self.workspace.confirm = true;
             return;
         }
         if self.git.refreshing() {
@@ -370,7 +370,8 @@ impl Ide {
             return;
         }
         if job.touches_worktree()
-            && (self.task.is_some() || self.docs.iter().any(|d| d.dirty() || d.conflict))
+            && (self.runner.task.is_some()
+                || self.tabs.docs.iter().any(|d| d.dirty() || d.conflict))
         {
             self.git.failure =
                 "Save or resolve changed buffers and stop active tasks first.".into();
@@ -381,6 +382,7 @@ impl Ide {
                 self.git.view.as_ref().and_then(|v| v.target.as_ref())
             {
                 if self
+                    .tabs
                     .docs
                     .iter()
                     .any(|d| d.dirty() && self.root_path().join(path) == d.path)
@@ -391,7 +393,7 @@ impl Ide {
             }
         }
         if let Operation::Stage(path) = &job.op {
-            if self.docs.iter().any(|d| {
+            if self.tabs.docs.iter().any(|d| {
                 d.dirty()
                     && path
                         .as_ref()
@@ -416,14 +418,14 @@ impl Ide {
     }
     pub fn git_tick(&mut self, ctx: &Context) {
         if self.plugins.git().is_none() {
-            if self.side == 4 {
-                self.side = 0;
+            if self.layout.side == 4 {
+                self.layout.side = 0;
             }
-            self.branch = None;
+            self.workspace.branch = None;
             self.git = Git::default();
             return;
         }
-        if !self.trusted {
+        if !self.workspace.trusted {
             return;
         }
         if let Some(rx) = &self.git.rx {
@@ -456,7 +458,7 @@ impl Ide {
                         }
                         if transport::active() {
                             transport::mark_git_repo();
-                            self.branch = Some(repo.branch.clone());
+                            self.workspace.branch = Some(repo.branch.clone());
                         }
                         self.git.repo = repo;
                     }
@@ -473,20 +475,20 @@ impl Ide {
                     if reply.changed {
                         self.refresh_project();
                         if !transport::active() {
-                            self.branch = read_branch(self.root_path());
+                            self.workspace.branch = read_branch(self.root_path());
                         }
-                        self.tick = Instant::now() - Duration::from_secs(3);
-                        self.hits.clear();
-                        self.search_results.clear();
-                        self.build_links.clear();
-                        self.preview.clear();
-                        self.metadata = Value::Null;
+                        self.workspace.tick = Instant::now() - Duration::from_secs(3);
+                        self.language.hits.clear();
+                        self.search.results.clear();
+                        self.runner.build_links.clear();
+                        self.edits.preview.clear();
+                        self.runner.metadata = Value::Null;
                     }
                 }
                 Err(e) => self.git.failure = e,
             }
         }
-        let visible = self.tree && self.side == 4;
+        let visible = self.layout.tree && self.layout.side == 4;
         if self.git.confirm.is_none()
             && transport::git_repo(self.root_path())
             && (visible || self.settings.values.git_badges)
