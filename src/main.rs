@@ -18,6 +18,7 @@ mod terminal;
 mod transport;
 mod ui;
 mod wasm;
+mod watch;
 mod workspace;
 use eframe::egui::*;
 use files::*;
@@ -89,13 +90,32 @@ fn command(tool: &str, root: &Path) -> Command {
 }
 type Change = (PathBuf, String, String);
 type Location = (PathBuf, usize, usize, String);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PanelTab {
+    Output,
+    Search,
+    Locations,
+    Docs,
+    Terminal,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseTarget {
+    Project,
+    Window,
+}
+struct ClosePrompt {
+    target: CloseTarget,
+    error: Option<String>,
+}
 struct Ide {
     remote: remote::Launcher,
     plugins: plugins::Plugins,
     analyzer: String,
     idle_server: Option<(String, lsp::Server)>,
     root: Option<PathBuf>,
+    watcher: Option<watch::Watcher>,
     close_requested: bool,
+    close_prompt: Option<ClosePrompt>,
     recent_path: PathBuf,
     recents: Vec<PathBuf>,
     files: Vec<PathBuf>,
@@ -103,6 +123,7 @@ struct Ide {
     git: git::Git,
     settings: settings::Settings,
     docs: Vec<Doc>,
+    detached: Vec<Value>,
     active: usize,
     history: Vec<(PathBuf, usize)>,
     closed_tabs: Vec<(PathBuf, usize)>,
@@ -136,7 +157,10 @@ struct Ide {
     cargo_open: bool,
     rename_open: bool,
     bottom: bool,
-    terminal_view: bool,
+    panel: PanelTab,
+    build_links: Vec<Location>,
+    search_results: Vec<Location>,
+    documentation: String,
     terminal: Option<terminal::Terminal>,
     tree: bool,
     zoom: f32,
@@ -149,6 +173,111 @@ struct Ide {
     case: bool,
 }
 impl Ide {
+    fn dirty_paths(&self) -> Vec<PathBuf> {
+        self.docs
+            .iter()
+            .filter(|d| d.dirty())
+            .map(|d| d.path.clone())
+            .collect()
+    }
+    pub fn close_project(&mut self) {
+        if self.dirty_paths().is_empty() {
+            self.close_requested = true;
+        } else {
+            self.close_prompt = Some(ClosePrompt {
+                target: CloseTarget::Project,
+                error: None,
+            });
+        }
+    }
+    fn cancel_close(&mut self, ctx: &Context) {
+        self.close_prompt = None;
+        self.close_requested = false;
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+    }
+    fn finish_close(&mut self, ctx: &Context, target: CloseTarget) {
+        self.close_prompt = None;
+        match target {
+            CloseTarget::Project => self.close_requested = true,
+            CloseTarget::Window => ctx.send_viewport_cmd(ViewportCommand::Close),
+        }
+    }
+    fn save_and_close(&mut self, ctx: &Context, close: bool) {
+        let Some(prompt) = self.close_prompt.as_ref() else {
+            return;
+        };
+        let target = prompt.target;
+        if !self.save_all() {
+            let error = self.status.clone();
+            if let Some(prompt) = self.close_prompt.as_mut() {
+                prompt.error = Some(error);
+            }
+            return;
+        }
+        if close {
+            self.finish_close(ctx, target);
+        } else {
+            self.cancel_close(ctx);
+        }
+    }
+    fn close_request(&mut self, ctx: &Context) {
+        if self.close_prompt.is_none() && !self.dirty_paths().is_empty() {
+            self.close_prompt = Some(ClosePrompt {
+                target: CloseTarget::Window,
+                error: None,
+            });
+        }
+        if self.close_prompt.is_some() || !self.checkpoint() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+    }
+    fn snapshot(&self) -> Value {
+        let root = self.root_path();
+        let tabs = self
+            .docs
+            .iter()
+            .filter(|d| d.path.starts_with(root))
+            .map(|d| {
+                json!({
+                    "path":d.path,
+                    "draft":d.dirty().then_some(&d.text),
+                    "base":d.dirty().then_some(&d.base),
+                    "conflict":d.conflict
+                })
+            })
+            .chain(self.detached.iter().cloned())
+            .collect::<Vec<_>>();
+        json!({"command":self.run_choice,"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
+    }
+    fn persist(&mut self) {
+        self.checkpoint();
+    }
+    fn checkpoint(&mut self) -> bool {
+        if self.remote.session.is_some() {
+            return true;
+        }
+        if self.root.is_none() {
+            return true;
+        }
+        if let Err(e) = fs::create_dir_all(self.state.parent().unwrap())
+            .and_then(|_| atomic(&self.state, self.snapshot().to_string().as_bytes()))
+        {
+            self.status = format!("Recovery write failed: {e}");
+            return false;
+        }
+        true
+    }
+    fn save_detached(&mut self, index: usize, path: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let text = self.detached[index]["draft"].as_str().unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path)?;
+        self.detached.remove(index);
+        self.persist();
+        Ok(())
+    }
     fn ensure(&mut self, p: &Path) -> Option<usize> {
         if self.remote.session.is_some() {
             return self.docs.iter().position(|d| d.path == p);
@@ -278,10 +407,10 @@ impl Ide {
             self.status = "Open a project first".into();
             return;
         };
-        self.terminal_view = false;
+        self.panel = PanelTab::Output;
         self.bottom = true;
         self.log.clear();
-        self.hits.clear();
+        self.build_links.clear();
         self.plugins.last_task = plugin;
         self.last = args;
         match run::Task::start(&root, &self.last) {
@@ -508,10 +637,9 @@ impl Ide {
         } else if navigation::is_location(&method) {
             self.show_locations(&method, r)
         } else {
-            self.terminal_view = false;
+            self.panel = PanelTab::Docs;
             self.bottom = true;
-            self.hits.clear();
-            self.log = navigation::documentation(r);
+            self.documentation = navigation::documentation(r);
         }
     }
     fn preview_edit(&mut self, r: &Value) {

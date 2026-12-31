@@ -477,6 +477,8 @@ impl Ide {
                         }
                         self.tick = Instant::now() - Duration::from_secs(3);
                         self.hits.clear();
+                        self.search_results.clear();
+                        self.build_links.clear();
                         self.preview.clear();
                         self.metadata = Value::Null;
                     }

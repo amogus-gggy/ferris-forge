@@ -63,8 +63,13 @@ impl Ide {
             .as_deref()
             .map(|root| scan(root, &mut project.empty))
             .unwrap_or_default();
+        let watcher = root
+            .as_deref()
+            .filter(|_| !transport::active())
+            .and_then(|root| watch::Watcher::start(root).ok());
         Self {
             remote: remote::Launcher::default(),
+            closed_tabs: vec![],
             files,
             project,
             git: Default::default(),
@@ -76,13 +81,15 @@ impl Ide {
             run_choice: saved["command"].as_u64().unwrap_or(0).min(6) as usize,
             forward: vec![],
             root,
+            watcher,
             close_requested: false,
+            close_prompt: None,
             recent_path,
             recents,
             docs: vec![],
+            detached: vec![],
             active: 0,
             history: vec![],
-            closed_tabs: vec![],
             trusted: false,
             confirm: false,
             server: None,
@@ -110,7 +117,10 @@ impl Ide {
             cargo_open: saved["cargo"].as_bool().unwrap_or(true),
             rename_open: false,
             bottom: false,
-            terminal_view: false,
+            panel: PanelTab::Output,
+            build_links: vec![],
+            search_results: vec![],
+            documentation: String::new(),
             terminal: None,
             tree: saved["tree"].as_bool().unwrap_or(true),
             zoom: saved["zoom"].as_f64().unwrap_or(14.) as f32,
@@ -149,19 +159,21 @@ impl Ide {
         let recents = load_recents(&recent_path);
         let mut app = Self::base(Some(root), state, recent_path, recents, &saved);
         for tab in saved["tabs"].as_array().into_iter().flatten() {
-            if let Some(p) = tab["path"].as_str() {
-                if let Some(i) = app.ensure(Path::new(p)) {
-                    if let Some(draft) = tab["draft"].as_str() {
-                        let d = &mut app.docs[i];
-                        if !d.readonly {
-                            d.text = draft.into();
-                            d.conflict =
-                                tab["conflict"] == true || tab["base"].as_str() != Some(&d.base);
-                            app.status = "Recovered unsaved work".into()
-                        }
-                    }
-                }
-            }
+            let Some(path) = tab["path"].as_str() else {
+                continue;
+            };
+            let index = app.ensure(Path::new(path));
+            let Some(draft) = tab["draft"].as_str() else {
+                continue;
+            };
+            let Some(i) = index.filter(|&i| !app.docs[i].readonly && !app.docs[i].dirty()) else {
+                app.detached.push(tab.clone());
+                continue;
+            };
+            let d = &mut app.docs[i];
+            d.text = draft.into();
+            d.conflict = tab["conflict"] == true || tab["base"].as_str() != Some(&d.base);
+            app.status = "Recovered unsaved work".into()
         }
         app.active = saved["active"].as_u64().unwrap_or(0) as usize;
         if app.active >= app.docs.len() {
@@ -203,10 +215,9 @@ impl Ide {
         atomic(&self.recent_path, &data)
     }
     pub(super) fn open_project(&mut self, p: PathBuf) {
-        if self.remote.session.is_some() {
+        if self.remote.session.is_some() || !self.checkpoint() {
             return;
         }
-        self.persist();
         let dir = self
             .recent_path
             .parent()
@@ -231,54 +242,6 @@ impl Ide {
             } else {
                 self.status = format!("Project not found: {}", chrome::display_path(&p))
             }
-        }
-    }
-    pub fn close_project(&mut self) {
-        self.close_requested = true;
-    }
-    fn snapshot(&self) -> Value {
-        let root = self.root_path();
-        let tabs = self
-            .docs
-            .iter()
-            .filter(|d| d.path.starts_with(root))
-            .map(|d| {
-                json!({
-                    "path":d.path,
-                    "draft":d.dirty().then_some(&d.text),
-                    "base":d.dirty().then_some(&d.base),
-                    "conflict":d.conflict
-                })
-            })
-            .collect::<Vec<_>>();
-        json!({"command":self.run_choice,"cargo":self.cargo_open,"active":self.active,"tree":self.tree,"light":self.light,"zoom":self.zoom,"tabs":tabs})
-    }
-    pub(super) fn persist(&mut self) {
-        if self.remote.session.is_some() {
-            return;
-        }
-        if self.root.is_none() {
-            return;
-        }
-        if let Err(e) = fs::create_dir_all(self.state.parent().unwrap())
-            .and_then(|_| atomic(&self.state, self.snapshot().to_string().as_bytes()))
-        {
-            self.status = format!("Recovery write failed: {e}")
-        }
-    }
-    pub(super) fn apply_pending_close(&mut self) {
-        if self.close_requested {
-            self.close_requested = false;
-            self.persist();
-            let dir = self
-                .recent_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(data_dir);
-            let mut start = Self::start(dir);
-            start.plugins = self.plugins.fresh_workspace();
-            start.remote = std::mem::take(&mut self.remote);
-            *self = start;
         }
     }
 }

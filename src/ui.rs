@@ -8,31 +8,53 @@ impl Drop for Ide {
 }
 impl eframe::App for Ide {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.close_request(ctx);
+        }
         self.draw(ctx);
         self.remote.show(ctx);
     }
 }
 impl Ide {
+    fn refresh_docs(&mut self, root: &Path, changed: Option<&[PathBuf]>) {
+        for i in 0..self.docs.len() {
+            let path = self.docs[i].path.clone();
+            if changed.is_some_and(|paths| !paths.contains(&path)) {
+                continue;
+            }
+            if let Ok(mut fresh) = Doc::load(&path) {
+                fresh.readonly |= !path.starts_with(root);
+                let d = &mut self.docs[i];
+                if d.raw != fresh.raw {
+                    if d.dirty() || !self.settings.values.auto_reload {
+                        d.conflict = true
+                    } else {
+                        let cursor = d.cursor;
+                        *d = fresh;
+                        d.jump = Some(cursor)
+                    }
+                }
+            }
+        }
+    }
     pub(crate) fn poll(&mut self) {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let events = self.watcher.as_mut().map(|w| w.drain()).unwrap_or_default();
+        if !events.is_empty() {
+            if let Some(w) = self.watcher.as_mut() {
+                w.sync(&root);
+            }
+            self.refresh_project();
+            self.refresh_docs(&root, Some(&events));
+        }
         if self.remote.session.is_none() && self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
             self.branch = self.plugins.git().and_then(|_| read_branch(&root));
-            for d in &mut self.docs {
-                if let Ok(mut fresh) = Doc::load(&d.path) {
-                    fresh.readonly |= !d.path.starts_with(&root);
-                    if d.raw != fresh.raw {
-                        if d.dirty() || !self.settings.values.auto_reload {
-                            d.conflict = true
-                        } else {
-                            let cursor = d.cursor;
-                            *d = fresh;
-                            d.jump = Some(cursor)
-                        }
-                    }
-                }
+            // Fall back to polling only when no platform watcher is available.
+            if self.watcher.is_none() {
+                self.refresh_docs(&root, None);
             }
             self.persist();
         }
@@ -81,7 +103,7 @@ impl Ide {
                                 self.log.push_str(msg);
                                 for span in v["message"]["spans"].as_array().into_iter().flatten() {
                                     if let Some(file) = span["file_name"].as_str() {
-                                        self.hits.push((
+                                        self.build_links.push((
                                             root.join(file),
                                             span["line_start"]
                                                 .as_u64()
@@ -103,7 +125,7 @@ impl Ide {
                         if let Ok(Some(code)) = task.child.try_wait() {
                             if !code.success()
                                 && self.last.get(1).is_some_and(|arg| arg == "metadata")
-                                && !self.terminal_view
+                                && self.panel == PanelTab::Output
                             {
                                 self.bottom = true;
                             }
@@ -131,7 +153,17 @@ impl Ide {
         }
     }
     pub(super) fn draw(&mut self, ctx: &Context) {
-        self.apply_pending_close();
+        if std::mem::take(&mut self.close_requested) && self.checkpoint() {
+            let dir = self
+                .recent_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(data_dir);
+            let mut start = Self::start(dir);
+            start.remote = std::mem::take(&mut self.remote);
+            start.plugins = self.plugins.fresh_workspace();
+            *self = start;
+        }
         self.plugins.poll_loads(ctx);
         if self.root.is_none() {
             chrome::theme(ctx, self.light);
@@ -153,7 +185,9 @@ impl Ide {
             self.settings.capture(ctx)
         }
         ctx.request_repaint_after(Duration::from_millis(
-            if (self.bottom && self.terminal_view) || self.task.is_some() || self.pending.is_some()
+            if (self.bottom && self.panel == PanelTab::Terminal)
+                || self.task.is_some()
+                || self.pending.is_some()
             {
                 60
             } else {
@@ -161,8 +195,17 @@ impl Ide {
             },
         ));
         chrome::theme(ctx, self.light);
+        if let Some(prompt) = &self.close_prompt {
+            let target = prompt.target;
+            if self.dirty_paths().is_empty() {
+                self.finish_close(ctx, target);
+            } else {
+                self.close_dialog(ctx);
+            }
+            return;
+        }
         let shell_focused = self.bottom
-            && self.terminal_view
+            && self.panel == PanelTab::Terminal
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
         let pressed = if !modal && !self.remote.open && !self.confirm && !self.project.busy() {
             self.settings.values.take(ctx, shell_focused)
@@ -299,6 +342,23 @@ impl Ide {
             }
         }
         self.chrome(ctx);
+        if !self.detached.is_empty() {
+            TopBottomPanel::top("detached-drafts").show(ctx, |ui| {
+                let tab = &self.detached[0];
+                let path = chrome::display_path(Path::new(tab["path"].as_str().unwrap()));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Save draft as new file…").clicked() {
+                        let dialog = rfd::FileDialog::new().set_directory(self.root_path());
+                        if let Some(dest) = dialog.save_file() {
+                            if let Err(e) = self.save_detached(0, &dest) {
+                                self.status = format!("Cannot save draft: {e}");
+                            }
+                        }
+                    }
+                    ui.label(format!("Original unavailable: {path}"));
+                });
+            });
+        }
         if self.bottom {
             self.bottom_panel(ctx)
         }
@@ -570,6 +630,38 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert_eq!(fs::read_to_string(path).unwrap(), "// changed externally");
     }
     #[test]
+    fn detached_draft_survives_restarts_and_cannot_overwrite_a_file() {
+        let (_dir, mut ide) = setup();
+        let root = ide.root.clone().unwrap();
+        let state = ide.state.clone();
+        let path = ide.docs[ide.active].path.clone();
+        ide.docs[ide.active].text = "draft".into();
+        drop(ide);
+        fs::remove_file(&path).unwrap();
+        let reopen = || Ide::restore(root.clone(), root.clone(), state.clone());
+        assert_eq!(reopen().detached[0]["draft"], "draft");
+        fs::write(&path, [0xff]).unwrap();
+        let mut ide = reopen();
+        assert!(ide.save_detached(0, &path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), [0xff]);
+        let copy = root.join("copy.rs");
+        ide.save_detached(0, &copy).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "draft");
+        drop(ide);
+        assert!(reopen().detached.is_empty());
+    }
+    #[test]
+    fn failed_checkpoint_keeps_the_project_open() {
+        let (_dir, mut ide) = setup();
+        let root = ide.root.clone().unwrap();
+        ide.state = root.join("Cargo.toml/session.json");
+        ide.docs[ide.active].text.push_str("// unsaved");
+        ide.open_project(root.join("math"));
+        assert_eq!(ide.root.as_ref(), Some(&root));
+        assert!(ide.docs[ide.active].dirty());
+        assert!(ide.status.starts_with("Recovery write failed"));
+    }
+    #[test]
     fn title_menu_and_tabs_respond_to_pointer_input() {
         let (_dir, mut ide) = setup();
         let ctx = Context::default();
@@ -812,6 +904,21 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert_eq!(ide.docs[ide.active].cursor, 28);
     }
     #[test]
+    fn project_search_preserves_build_output_and_locations() {
+        let (_dir, mut ide) = setup();
+        let hit = (ide.docs[ide.active].path.clone(), 1, 0, "error".into());
+        ide.build_links.push(hit.clone());
+        ide.hits.push(hit.clone());
+        ide.log = "build failed".into();
+        ide.search = "triple".into();
+        ide.find(true, false);
+        assert!(ide.panel == PanelTab::Search);
+        assert_eq!(ide.search_results.len(), 2);
+        assert_eq!(ide.log, "build failed");
+        assert_eq!(ide.build_links, [hit.clone()]);
+        assert_eq!(ide.hits, [hit]);
+    }
+    #[test]
     fn find_marks_unicode_and_navigates_each_match() {
         let (_dir, mut ide) = setup();
         let d = &mut ide.docs[ide.active];
@@ -840,7 +947,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
         assert_eq!(ide.docs[ide.active].jump, Some(12));
         ide.find(true, false);
         assert_eq!(
-            ide.hits
+            ide.search_results
                 .iter()
                 .filter(|h| h.0 == ide.docs[ide.active].path)
                 .map(|h| h.2)
@@ -1233,8 +1340,14 @@ impl Ide {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 strip(ui, 36., |ui| {
-                    for (terminal, title) in [(false, "Output"), (true, "Terminal")] {
-                        let active = self.terminal_view == terminal;
+                    for (tab, title) in [
+                        (PanelTab::Output, "Output"),
+                        (PanelTab::Search, "Search"),
+                        (PanelTab::Locations, "Locations"),
+                        (PanelTab::Docs, "Docs"),
+                        (PanelTab::Terminal, "Terminal"),
+                    ] {
+                        let active = self.panel == tab;
                         let text = RichText::new(title).font(heading()).color(if active {
                             ui.visuals().text_color()
                         } else {
@@ -1252,16 +1365,16 @@ impl Ide {
                                 Stroke::new(2.0_f32, ui.visuals().hyperlink_color),
                             );
                         } else if r.clicked() {
-                            if terminal {
+                            if tab == PanelTab::Terminal {
                                 self.toggle_terminal()
                             } else {
-                                self.terminal_view = false
+                                self.panel = tab
                             }
                         }
                     }
                     ui.add_space(8.);
                     let width = (ui.available_width() - 110.).max(1.);
-                    let text = if self.terminal_view {
+                    let text = if self.panel == PanelTab::Terminal {
                         if transport::active() {
                             "Remote shell".to_string()
                         } else if cfg!(windows) {
@@ -1270,7 +1383,12 @@ impl Ide {
                             std::env::var("SHELL").unwrap_or_else(|_| "sh".into())
                         }
                     } else {
-                        self.last.join(" ")
+                        match self.panel {
+                            PanelTab::Output => self.last.join(" "),
+                            PanelTab::Search => format!("{} matches", self.search_results.len()),
+                            PanelTab::Locations => format!("{} locations", self.hits.len()),
+                            _ => String::new(),
+                        }
                     };
                     ui.add_sized(
                         [width, 22.],
@@ -1281,9 +1399,9 @@ impl Ide {
                         if tool(ui, Icon::Hide, "Hide panel", false).clicked() {
                             self.bottom = false
                         }
-                        if self.terminal_view {
+                        if self.panel == PanelTab::Terminal {
                             self.shell_tools(ui)
-                        } else {
+                        } else if self.panel == PanelTab::Output {
                             if tool(ui, Icon::Copy, "Copy output", false).clicked() {
                                 ui.output_mut(|o| o.copied_text = self.log.clone())
                             }
@@ -1316,11 +1434,12 @@ impl Ide {
                 Frame::none()
                     .inner_margin(Margin::symmetric(12., 8.))
                     .show(ui, |ui| {
-                        if self.terminal_view {
+                        if self.panel == PanelTab::Terminal {
                             self.shell_panel(ui);
                             return;
                         }
-                        if let Some(t) = &mut self.task {
+                        let output = self.panel == PanelTab::Output;
+                        if let Some(t) = self.task.as_mut().filter(|_| output) {
                             if t.child.stdin.is_some() {
                                 ui.horizontal(|ui| {
                                     let input = ui.add(
@@ -1343,20 +1462,27 @@ impl Ide {
                                 });
                             }
                         }
-                        ScrollArea::both()
-                            .stick_to_bottom(self.task.is_some())
+                        let (links, text, empty): (&[Location], &str, &str) = match self.panel {
+                            PanelTab::Output => (
+                                &self.build_links,
+                                self.log.as_str(),
+                                "Build the project to see compiler output.",
+                            ),
+                            PanelTab::Search => (&self.search_results, "", "No search results."),
+                            PanelTab::Locations => (&self.hits, "", "No locations."),
+                            PanelTab::Docs => (&[], &self.documentation, "No docs."),
+                            PanelTab::Terminal => return,
+                        };
+                        let running = output && self.task.is_some();
+                        let go = ScrollArea::both()
+                            .id_salt(self.panel)
+                            .stick_to_bottom(running)
                             .show(ui, |ui| {
-                                if self.hits.is_empty()
-                                    && self.log.is_empty()
-                                    && self.task.is_none()
-                                {
-                                    ui.label(
-                                        RichText::new("Build the project to see compiler output.")
-                                            .color(muted(ui)),
-                                    );
+                                if links.is_empty() && text.is_empty() && !running {
+                                    ui.label(RichText::new(empty).color(muted(ui)));
                                 }
                                 let mut go = None;
-                                for (p, line, col, label) in &self.hits {
+                                for (p, line, col, label) in links {
                                     ui.horizontal(|ui| {
                                         let path =
                                             p.strip_prefix(self.root_path()).unwrap_or(p).display();
@@ -1369,13 +1495,99 @@ impl Ide {
                                         ui.monospace(label);
                                     });
                                 }
-                                if let Some((p, line, col)) = go {
-                                    self.go_to(p, line, col)
-                                }
-                                ui.monospace(&self.log);
-                            });
+                                ui.monospace(text);
+                                go
+                            })
+                            .inner;
+                        if let Some((p, line, col)) = go {
+                            self.go_to(p, line, col)
+                        }
                     });
             });
+    }
+
+    fn close_dialog(&mut self, ctx: &Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.cancel_close(ctx);
+            return;
+        }
+        Area::new(Id::new("close-shade"))
+            .order(Order::Middle)
+            .fixed_pos(Pos2::ZERO)
+            .movable(false)
+            .show(ctx, |ui| {
+                let rect = ctx.screen_rect();
+                ui.allocate_rect(rect, Sense::click_and_drag());
+                ui.painter()
+                    .rect_filled(rect, 0., Color32::from_black_alpha(108));
+            });
+        Window::new("Unsaved changes")
+            .collapsible(false)
+            .title_bar(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(Order::Foreground)
+            .frame(Frame::window(&ctx.style()).inner_margin(20.))
+            .show(ctx, |ui| self.close_content(ui));
+    }
+
+    fn close_content(&mut self, ui: &mut Ui) {
+        ui.set_width(430.);
+        ui.spacing_mut().item_spacing.y = 10.;
+        let project = self
+            .close_prompt
+            .as_ref()
+            .is_some_and(|p| p.target == CloseTarget::Project);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(20.), Sense::hover());
+            let amber = chrome::tone(ui, 0xe2b378, 0x955f1b);
+            icons::draw(ui.painter(), r.center(), icons::Icon::File, amber);
+            let title = if project {
+                "Save changes before closing the project?"
+            } else {
+                "Save changes before closing?"
+            };
+            ui.label(RichText::new(title).font(chrome::heading()).size(16.));
+        });
+        ui.label("These files have unsaved changes:");
+        ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+            for path in self.dirty_paths() {
+                let text = path
+                    .strip_prefix(self.root_path())
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                ui.add(Label::new(RichText::new(text.clone()).monospace()).truncate())
+                    .on_hover_text(chrome::display_path(&path));
+            }
+        });
+        if let Some(error) = self.close_prompt.as_ref().and_then(|p| p.error.as_deref()) {
+            ui.colored_label(chrome::tone(ui, 0xe2b378, 0x955f1b), error);
+        }
+        ui.add_space(3.);
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let primary = Button::new(RichText::new("Save & Close").color(Color32::WHITE))
+                    .fill(chrome::rgb(0x316ac5));
+                if ui.add(primary).clicked() {
+                    self.save_and_close(ui.ctx(), true);
+                }
+                if ui
+                    .button("Save")
+                    .on_hover_text("Save files and keep the editor open")
+                    .clicked()
+                {
+                    self.save_and_close(ui.ctx(), false);
+                }
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Keep unsaved buffers and cancel closing")
+                    .clicked()
+                {
+                    self.cancel_close(ui.ctx());
+                }
+            });
+        });
     }
 
     fn trust_dialog(&mut self, ctx: &Context) {
@@ -1433,7 +1645,7 @@ impl Ide {
                     self.trusted = true;
                     self.analyze();
                     let was_visible = self.bottom;
-                    let shell = was_visible && self.terminal_view;
+                    let shell = was_visible && self.panel == PanelTab::Terminal;
                     if self.project.after_trust.is_none()
                         && self.cargo().is_some()
                         && self.files.contains(&self.root_path().join("Cargo.toml"))
