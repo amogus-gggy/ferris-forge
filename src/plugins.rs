@@ -477,6 +477,11 @@ impl Ide {
         } else {
             path.into_owned()
         };
+        let path = if transport::active() {
+            path.replace('\\', "/")
+        } else {
+            path
+        };
         let test = self.plugins.test.trim();
         if args.iter().any(|s| s == "{test}") && (test.is_empty() || test.starts_with('-')) {
             self.status = "Enter a test name in the tasks panel".into();

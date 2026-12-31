@@ -12,6 +12,7 @@ impl eframe::App for Ide {
             self.close_request(ctx);
         }
         self.draw(ctx);
+        self.remote.show(ctx);
     }
 }
 impl Ide {
@@ -48,7 +49,7 @@ impl Ide {
             self.refresh_project();
             self.refresh_docs(&root, Some(&events));
         }
-        if self.tick.elapsed() > Duration::from_secs(2) {
+        if self.remote.session.is_none() && self.tick.elapsed() > Duration::from_secs(2) {
             self.tick = Instant::now();
             self.branch = self.plugins.git().and_then(|_| read_branch(&root));
             // Fall back to polling only when no platform watcher is available.
@@ -151,7 +152,7 @@ impl Ide {
             }
         }
     }
-    fn draw(&mut self, ctx: &Context) {
+    pub(super) fn draw(&mut self, ctx: &Context) {
         if std::mem::take(&mut self.close_requested) && self.checkpoint() {
             let dir = self
                 .recent_path
@@ -159,6 +160,7 @@ impl Ide {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(data_dir);
             let mut start = Self::start(dir);
+            start.remote = std::mem::take(&mut self.remote);
             start.plugins = self.plugins.fresh_workspace();
             *self = start;
         }
@@ -205,7 +207,7 @@ impl Ide {
         let shell_focused = self.bottom
             && self.panel == PanelTab::Terminal
             && ctx.memory(|m| m.has_focus(Id::new("shell-input")));
-        let pressed = if !modal && !self.confirm && !self.project.busy() {
+        let pressed = if !modal && !self.remote.open && !self.confirm && !self.project.busy() {
             self.settings.values.take(ctx, shell_focused)
         } else {
             None
@@ -250,6 +252,9 @@ impl Ide {
         }
         if hot("Ctrl+W") && !self.docs.is_empty() {
             self.close_tab(self.active)
+        }
+        if hot("Ctrl+Shift+T") {
+            self.reopen_tab()
         }
         if hot("Ctrl+Alt+Left") {
             self.navigate(false)
@@ -386,7 +391,7 @@ impl Ide {
                 && self.cargo().is_some()
                 && self.metadata.is_null()
                 && self.task.is_none()
-                && self.root_path().join("Cargo.toml").is_file()
+                && self.files.contains(&self.root_path().join("Cargo.toml"))
             {
                 self.exec("cargo metadata --no-deps --format-version 1");
             }
@@ -534,7 +539,14 @@ impl Ide {
         }
         if d.conflict {
             ui.colored_label(ORANGE, "Disk changed · save blocked");
-            if let Ok(fresh) = Doc::load(&d.path) {
+            let fresh = if let Some(s) = &self.remote.session {
+                s.conflicts
+                    .get(&d.path)
+                    .map(|raw| Doc::from_bytes(&d.path, raw.clone()))
+            } else {
+                Doc::load(&d.path).ok()
+            };
+            if let Some(fresh) = fresh {
                 ui.collapsing("Compare disk to buffer", |ui| {
                     ui.monospace(
                         similar::TextDiff::from_lines(&fresh.text, &d.text)
@@ -782,6 +794,7 @@ let path=root.join(p);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::wr
             "Ctrl+Shift+O",
             "Ctrl+O",
             "Recent projects",
+            "Remote development…",
             "demo",
         ] {
             let _ = position(&out, label);
@@ -1075,7 +1088,10 @@ impl Ide {
         if self.root.is_some() {
             return;
         }
-        match self.settings.values.take(ctx, false) {
+        match (!self.remote.open)
+            .then(|| self.settings.values.take(ctx, false))
+            .flatten()
+        {
             Some("Ctrl+Shift+O") => {
                 self.pick_folder();
                 return;
@@ -1140,7 +1156,7 @@ impl Ide {
                 } else {
                     46. * recents.len() as f32
                 };
-                let content_height = 263. + list_height;
+                let content_height = 293. + list_height;
                 let chrome = if cfg!(windows) { 43. } else { 0. };
                 let top_pad =
                     ((screen.height() - chrome - content_height) * 0.5).max(20.);
@@ -1213,6 +1229,9 @@ impl Ide {
                                     );
                                 },
                             );
+                            if ui.button("Remote development…").clicked() {
+                                self.remote.open = true;
+                            }
                             if !status.is_empty() {
                                 ui.add_space(8.);
                                 ui.label(
@@ -1356,10 +1375,12 @@ impl Ide {
                     ui.add_space(8.);
                     let width = (ui.available_width() - 110.).max(1.);
                     let text = if self.panel == PanelTab::Terminal {
-                        if cfg!(windows) {
+                        if transport::active() {
+                            "Remote shell".to_string()
+                        } else if cfg!(windows) {
                             "cmd.exe".to_string()
                         } else {
-                            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+                            std::env::var("SHELL").unwrap_or_else(|_| "sh".into())
                         }
                     } else {
                         match self.panel {
@@ -1627,7 +1648,7 @@ impl Ide {
                     let shell = was_visible && self.panel == PanelTab::Terminal;
                     if self.project.after_trust.is_none()
                         && self.cargo().is_some()
-                        && self.root_path().join("Cargo.toml").is_file()
+                        && self.files.contains(&self.root_path().join("Cargo.toml"))
                     {
                         self.exec("cargo metadata --no-deps --format-version 1");
                     }

@@ -1,13 +1,33 @@
 use super::*;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub fn uri(p: &Path) -> String {
+    if transport::active() {
+        let mut u = url::Url::parse("file:///").unwrap();
+        u.path_segments_mut()
+            .unwrap()
+            .clear()
+            .extend(transport::unix(p).trim_start_matches('/').split('/'));
+        return u.into();
+    }
     url::Url::from_file_path(p).unwrap().into()
 }
 pub fn path(s: &str) -> Option<PathBuf> {
+    if transport::active() {
+        let u = url::Url::parse(s).ok()?;
+        if u.scheme() != "file" || u.host_str().is_some() {
+            return None;
+        }
+        return Some(PathBuf::from(
+            percent_encoding::percent_decode_str(u.path())
+                .decode_utf8()
+                .ok()?
+                .as_ref(),
+        ));
+    }
     url::Url::parse(s)
         .ok()?
         .to_file_path()
@@ -18,7 +38,7 @@ pub fn path(s: &str) -> Option<PathBuf> {
 pub struct Server {
     config: plugins::Info,
     child: Child,
-    input: ChildStdin,
+    input: Sender<String>,
     pub rx: Receiver<Value>,
     id: u64,
     opened: HashMap<String, String>,
@@ -59,27 +79,40 @@ fn read(mut r: impl BufRead, tx: Sender<Value>) -> io::Result<()> {
 }
 impl Server {
     pub fn start(root: &Path, config: plugins::Info, dir: &Path) -> io::Result<Self> {
-        let mut cmd = command(&config.server[0], root);
+        let mut cmd = transport::tool(
+            root,
+            &config.server,
+            &config.server_env.clone().into_iter().collect::<Vec<_>>(),
+            false,
+        )?;
         for (key, relative) in &config.server_paths {
             let path = dir.join(relative);
-            if path.is_dir() {
+            if !transport::active() && path.is_dir() {
                 cmd.env(key, path);
             }
         }
-        let mut child = cmd
-            .args(&config.server[1..])
-            .envs(&config.server_env)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (tx, rx) = channel();
         let stdout = child.stdout.take().unwrap();
         std::thread::spawn(move || {
             let _ = read(BufReader::new(stdout), tx);
         });
+        // An SSH connection may take seconds to become writable.
+        let mut stdin = child.stdin.take().unwrap();
+        let (input, messages) = channel::<String>();
+        std::thread::spawn(move || {
+            for s in messages {
+                if write!(stdin, "Content-Length: {}\r\n\r\n{}", s.len(), s)
+                    .and_then(|_| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut server = Self {
             config,
-            input: child.stdin.take().unwrap(),
+            input,
             child,
             rx,
             id: 0,
@@ -93,7 +126,7 @@ impl Server {
             json!({})
         };
         server.request("initialize",json!({
-            "processId":std::process::id(),
+            "processId":(!transport::active()).then(std::process::id),
             "rootUri":uri(root),
             "capabilities":{
                 "workspace":{"workspaceEdit":{"documentChanges":false}},
@@ -112,9 +145,9 @@ impl Server {
         Ok(server)
     }
     fn send(&mut self, msg: Value) -> io::Result<()> {
-        let s = msg.to_string();
-        write!(self.input, "Content-Length: {}\r\n\r\n{}", s.len(), s)?;
-        self.input.flush()
+        self.input
+            .send(msg.to_string())
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
     pub fn request(&mut self, method: &str, params: Value) -> io::Result<u64> {
         self.id += 1;

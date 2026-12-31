@@ -89,7 +89,7 @@ jobs:
       - name: Run editor, terminal, plugin and cross-crate tests
         env:
           CARGO_NET_OFFLINE: "true"
-        run: cargo test --locked -- --include-ignored --skip ui::render_test::render_workspace --test-threads=1
+        run: cargo test --locked -- --include-ignored --skip ui::render_test::render_workspace --skip remote::tests::wsl_launches_linux_process --test-threads=1
 
       - name: Render the workspace offscreen with Lavapipe
         if: runner.os == 'Linux'

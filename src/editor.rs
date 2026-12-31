@@ -148,11 +148,51 @@ impl Ide {
             self.status = "Save this file before closing it".into();
             return;
         }
-        self.docs.remove(i);
+        let doc = self.docs.remove(i);
+        if let Some(s) = &mut self.remote.session {
+            s.conflicts.remove(&doc.path);
+        }
+        self.closed_tabs.push((doc.path, doc.cursor));
+        if self.closed_tabs.len() > 32 {
+            self.closed_tabs.remove(0);
+        }
         if self.active > i || self.active == self.docs.len() {
             self.active = self.active.saturating_sub(1)
         }
         self.focus_edit = true;
+    }
+    pub fn reopen_tab(&mut self) {
+        while let Some((path, cursor)) = self.closed_tabs.pop() {
+            if self.remote.session.is_some() {
+                self.remote_read(&path, cursor, 0, "offset");
+                return;
+            }
+            let count = self.docs.len();
+            let Some(i) = self.source_index(&path) else {
+                continue;
+            };
+            if i < count {
+                continue;
+            }
+            self.activate_tab(i);
+            let doc = &mut self.docs[i];
+            doc.cursor = cursor.min(doc.text.chars().count());
+            doc.jump = Some(doc.cursor);
+            self.status = "Tab reopened".into();
+            return;
+        }
+        self.status = "No closed tabs available".into();
+    }
+    fn reopen_action(&mut self, ui: &mut Ui) {
+        if !self.closed_tabs.is_empty()
+            && action(
+                ui,
+                "Reopen closed tab",
+                self.settings.values.key("Ctrl+Shift+T"),
+            )
+        {
+            self.reopen_tab()
+        }
     }
     fn editor_actions(&mut self, ui: &mut Ui) {
         for (label, keys, method) in [
@@ -203,6 +243,7 @@ impl Ide {
         if action(ui, "Close tab", self.settings.values.key("Ctrl+W")) {
             self.close_tab(self.active)
         }
+        self.reopen_action(ui);
     }
     pub fn tabs(&mut self, ui: &mut Ui) {
         let mut close = None;
@@ -358,7 +399,8 @@ impl Ide {
                     .color(muted(ui)),
             );
             ui.add_space(12.);
-            ui.allocate_ui_with_layout(vec2(204., 90.), Layout::top_down(Align::Min), |ui| {
+            ui.allocate_ui_with_layout(vec2(260., 120.), Layout::top_down(Align::Min), |ui| {
+                self.reopen_action(ui);
                 if action(ui, "Open file…", self.settings.values.key("Ctrl+O")) {
                     self.pick_file()
                 }
@@ -417,6 +459,11 @@ impl Ide {
         let guides = ui.painter().add(Shape::Noop);
         let output = scroll.show(&mut code, |ui| {
             let id = ui.make_persistent_id(&d.path);
+            let original = if extension == "rs" && !d.readonly && d.jump.is_none() {
+                pairs::prepare(ui, id, &d.text, self.settings.values.indent)
+            } else {
+                None
+            };
             let mut view;
             let buffer: &mut dyn TextBuffer = if d.readonly {
                 view = d.text.as_str();
@@ -435,6 +482,9 @@ impl Ide {
                 .desired_rows((rect.height() / height).floor() as usize)
                 .layouter(&mut |ui, s, _| highlight(ui, s, size, extension, &mut self.plugins))
                 .show(ui);
+            if let Some(events) = original {
+                ui.input_mut(|i| i.events = events);
+            }
             if self.focus_edit {
                 out.response.request_focus();
                 self.focus_edit = false

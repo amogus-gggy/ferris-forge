@@ -40,6 +40,20 @@ cargo run --locked -- .
 
 To open a different project, replace `.` with a directory, `Cargo.toml` or a file path. For a multi-crate project, pass the workspace root. Launching with no path argument opens the start screen, with recent projects and options to open a folder or file, and **Close project** from the project menu returns to it. For a release editor add `--release` to the desktop build, installer and run commands. Keep `cargo build-plugins` unchanged. The guests always use the optimized `plugin` profile. The binary is `target/release/ferris-forge` on Linux and `target\release\ferris-forge.exe` on Windows.
 
+In Rust files, typing an opening bracket or double quote inserts its partner. Select text to wrap it. Backspace removes an empty pair, and Enter inside `{}` creates an indented block. Apostrophes stay single for lifetimes such as `&'a str`.
+
+## Remote development
+
+Choose **Remote development…** on the start screen or in the file menu. Select a WSL distribution or enter an SSH destination, then enter an absolute Linux project folder such as `/home/alex/demo`.
+
+The entire editor runs locally. Connecting requests the directory listing only. Opening a document reads it into memory on demand. No checkout, local mirror, local recovery file or remote Ferris Forge installation is created. **Save before closing**. If disconnected, copy unsaved work before closing the window. Remote sessions do not reconnect automatically.
+
+- **WSL** runs commands in the selected distribution. A blank name selects the default.
+- **SSH** runs the system OpenSSH client directly on Windows, Linux and macOS. No WSL installation is required. When prompted on first connection, compare the SHA256 fingerprint with the server console before accepting. OpenSSH remembers the key in known_hosts. Changed host keys block the connection. Enter `user@host` or a config alias, and optionally a custom port. Host key checking is strict.
+- **Saved connections** store one profile per destination and port. Choose **Password**, **Private key** or **SSH config** and click **Save and connect**. Imported OpenSSH private keys are re-encrypted in the IDE data directory. The original key is untouched. Passwords and key unlock secrets use Windows Credential Manager, macOS Keychain or Linux Secret Service. A working OS vault is required for saved secrets. **Forget** removes the profile and its managed credentials. SSH config mode uses your existing OpenSSH configuration and agent.
+- **File operations** require Python 3 on the target. The client sends a standard-library helper over stdin, without installing packages or writing a script to disk. The helper exits with the connection. It lists up to 100,000 entries, skips symbolic links and common build directories, and reads files up to 8 MiB. Saves check the previous contents and use a temporary file in the same directory for atomic replacement. Project search runs remotely and returns matching lines. Replace is limited to the active file. Use the remote terminal for copying or deleting files.
+- **Plugins** run from the local installation. Grant permissions in Settings and trust the project before launching external tools. Terminals, Cargo, Git, Python, language servers and plugin commands run on the target and require the corresponding tools there. SSH login records, shell history, tool caches and build outputs may remain on that machine.
+
 ## Plugins
 
 The installer copies four portable WebAssembly modules into the `plugins` directory beside the executable. The quick start enables Rust and Git on first install, including their tool permissions. It preserves existing decisions. Native DLL, SO and dylib plugins are ignored. Rebuild third-party plugins against [SDK v2](plugin-sdk/src/lib.rs).
@@ -86,6 +100,7 @@ Open **Settings → Keymap** to search by command or combination. Select a short
 | Alt+9 / Ctrl+K / Ctrl+Shift+K | Git / commit message / review push |
 | Ctrl+O / Ctrl+Shift+O | Open a file / folder |
 | Ctrl+S | Save all buffers |
+| Ctrl+W / Ctrl+Shift+T | Close tab / reopen the last closed tab at its cursor position |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+F / F3 / Shift+F3 | Find and replace / next match / previous match |
 | Ctrl+Shift+N / Ctrl+Alt+N | Find a file / workspace symbol |

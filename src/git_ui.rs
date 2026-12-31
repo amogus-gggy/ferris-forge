@@ -394,7 +394,7 @@ impl Ide {
                     ui.separator();
                     return;
                 }
-                if !root.join(".git").exists() {
+                if !transport::git_repo(&root) {
                     ui.label("No Git repository at the project root.");
                     if ui.button("Initialize repository…").clicked() {
                         g.ask(
